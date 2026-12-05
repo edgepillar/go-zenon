@@ -1,4 +1,4 @@
-name: Zeno pre-merge polish
+name: Zeno pre-merge guard coverage
 on:
   push:
     branches:
@@ -9,25 +9,25 @@ jobs:
   go:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: Trie
-            repository: edgepillar/go-zenon
-            ref: 967fae8a50c703baf879c559d9b85779d35ee636
           - label: Settlement
             repository: edgepillar/go-zenon
-            ref: 902b1d37a83cdee9334875cb2b2eb8390ddd9c81
+            ref: 2801f2723fa7f0f6eaf00c2a35010a540108d04e
+            package: ./vm/embedded/implementation
+            filter: '^TestRegisterWithdrawal_(RegistersAndEnqueues|ContractCap|RefundCapIsDepositCredit|RefundAndContractTotalsAreSeparate|TotalsArePerBatchAndAsset|ConservationViolation)$'
           - label: Executor
             repository: edgepillar/zeno-executor
-            ref: e1b140ee66cb81589e0dc17758c6c5fb278ca47f
+            ref: 571697d9c822b1ab14378bcd1bebaf475d06dbcf
+            package: ./plugins/wasm/internal/engine
+            filter: '^TestRunResultBlobIsWholeRange$'
     env:
       CGO_ENABLED: '1'
       GOTOOLCHAIN: local
       GOWORK: 'off'
-      TARGET: ${{ matrix.label }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -46,200 +46,86 @@ jobs:
         with:
           go-version: '1.23.12'
           cache: false
-      - name: Reconstruct and verify the candidate tree
+      - name: Measure the existing Go tests
         working-directory: checkout/zeno/candidate
-        env:
-          EXPECTED_HEAD: ${{ matrix.ref }}
         shell: bash
+        env:
+          TARGET: ${{ matrix.label }}
+          EXPECTED_HEAD: ${{ matrix.ref }}
+          PACKAGE: ${{ matrix.package }}
+          FILTER: ${{ matrix.filter }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          case "$TARGET" in
-            Trie)
-              base64 -d <<'PATCH' | git apply --index
-          ZGlmZiAtLWdpdCBhL2NvbW1vbi90cmllL25vZGVzdG9yZV90ZXN0LmdvIGIvY29tbW9uL3RyaWUvbm9kZXN0b3JlX3Rlc3Qu
-          Z28KaW5kZXggZTU1MzdkZDkyZDRiZmY0YjgzY2E2NmYzNjI1MTE0ZjUwOTY3MzljYy4uZjg1YTgzNDA5Y2UzMTk0NzhmNmQ1
-          NTNjNmI2NGJhMmNhMTVkMDgyMiAxMDA2NDQKLS0tIGEvY29tbW9uL3RyaWUvbm9kZXN0b3JlX3Rlc3QuZ28KKysrIGIvY29t
-          bW9uL3RyaWUvbm9kZXN0b3JlX3Rlc3QuZ28KQEAgLTc1OCw3ICs3NTgsMTAgQEAgZnVuYyBUZXN0Tm9kZVRyZWVSZWZ1c2Vz
-          TWlzc2luZ1JlZmVyZW5jZWROb2Rlcyh0ICp0ZXN0aW5nLlQpIHsKIH0KIAogZnVuYyBUZXN0Tm9kZVRyZWVDbHVzdGVyZWRF
-          ZGl0c01hdGNoUmVidWlsZCh0ICp0ZXN0aW5nLlQpIHsKLQljb25zdCByb3VuZHMgPSAxMDAwCisJcm91bmRzIDo9IDEwMDAK
-          KwlpZiB0ZXN0aW5nLlNob3J0KCkgeworCQlyb3VuZHMgPSAxMDAKKwl9CiAJY29uc3QgbWVtYmVyc1BlckNsdXN0ZXIgPSA4
-          CiAJcm5nIDo9IHJhbmQuTmV3KHJhbmQuTmV3U291cmNlKDE5MDM0KSkKIAludCA6PSBuZXdNZW1Ob2RlVHJlZSh0KQo=
-          PATCH
-              test "$(git write-tree)" = c747569bb9225f3508a8de84f78bb3d1587a17c0
-              printf 'ZENO_CANDIDATE %s\n' e4ae775741ff99bb4e3f72a1427fcb9b9e2f8f1a
-              ;;
-            Settlement)
-              base64 -d <<'PATCH' | git apply --index
-          ZGlmZiAtLWdpdCBhL3ZtL2VtYmVkZGVkL2ltcGxlbWVudGF0aW9uL3NldHRsZW1lbnRfdGVzdC5nbyBiL3ZtL2VtYmVkZGVk
-          L2ltcGxlbWVudGF0aW9uL3NldHRsZW1lbnRfdGVzdC5nbwppbmRleCAyMDFlYmUwZTMzOGFmYmNiNmMwY2FlYzgwNzI5ZmFi
-          MmMwZDNjN2FlLi45NDM3OTZjNGFkNTUwYzgyNTA0YThlMDc0MDUxMWY0OWQxMWQ4NTBmIDEwMDY0NAotLS0gYS92bS9lbWJl
-          ZGRlZC9pbXBsZW1lbnRhdGlvbi9zZXR0bGVtZW50X3Rlc3QuZ28KKysrIGIvdm0vZW1iZWRkZWQvaW1wbGVtZW50YXRpb24v
-          c2V0dGxlbWVudF90ZXN0LmdvCkBAIC0yODE5LDExICsyODE5LDU5IEBAIGZ1bmMgVGVzdFNldHRsZW1lbnRSZWxheU1lc3Nh
-          Z2VWYWxpZGF0ZVNlbmRCbG9jayh0ICp0ZXN0aW5nLlQpIHsKIAkJcmV0dXJuICZub20uQWNjb3VudEJsb2Nre0FkZHJlc3M6
-          IHJlbGF5UmVjaXBpZW50QSwgQW1vdW50OiBiaWcuTmV3SW50KGFtb3VudCksIERhdGE6IGRhdGF9CiAJfQogCWNvbW1vbi5G
-          YWlsSWZFcnIodCwgbWV0aG9kLlZhbGlkYXRlU2VuZEJsb2NrKGJsb2NrKDAsIGdvb2QsIG5pbCkpKQorCW1heFByb29mQnl0
-          ZXMgOj0gNCArIGNvbnN0YW50cy5NYXhNZXJrbGVQcm9vZkRlcHRoKjMzCisJY29tbW9uLkZhaWxJZkVycih0LCBtZXRob2Qu
-          VmFsaWRhdGVTZW5kQmxvY2soYmxvY2soMCwgZ29vZCwgbWFrZShbXWJ5dGUsIG1heFByb29mQnl0ZXMpKSkpCisJZXhwZWN0
-          RXJyKHQsICJwcm9vZiBsZW5ndGggYWJvdmUgdGhlIGJvdW5kIiwgbWV0aG9kLlZhbGlkYXRlU2VuZEJsb2NrKGJsb2NrKDAs
-          IGdvb2QsIG1ha2UoW11ieXRlLCBtYXhQcm9vZkJ5dGVzKzEpKSksIGNvbnN0YW50cy5FcnJGb3JiaWRkZW5QYXJhbSkKIAll
-          eHBlY3RFcnIodCwgImF0dGFjaGVkIGFtb3VudCIsIG1ldGhvZC5WYWxpZGF0ZVNlbmRCbG9jayhibG9jaygxLCBnb29kLCBu
-          aWwpKSwgY29uc3RhbnRzLkVyckludmFsaWRUb2tlbk9yQW1vdW50KQogCWV4cGVjdEVycih0LCAibWFsZm9ybWVkIG1lc3Nh
-          Z2UiLCBtZXRob2QuVmFsaWRhdGVTZW5kQmxvY2soYmxvY2soMCwgZ29vZFs6MTMyXSwgbmlsKSksIGNvbnN0YW50cy5FcnJG
-          b3JiaWRkZW5QYXJhbSkKIAlleHBlY3RFcnIodCwgImdhcmJhZ2UgZGF0YSIsIG1ldGhvZC5WYWxpZGF0ZVNlbmRCbG9jaygm
-          bm9tLkFjY291bnRCbG9ja3tBbW91bnQ6IGJpZy5OZXdJbnQoMCksIERhdGE6IFtdYnl0ZXsxLCAyLCAzfX0pLCBjb25zdGFu
-          dHMuRXJyVW5wYWNrRXJyb3IpCiB9CiAKK2Z1bmMgVGVzdFNldHRsZW1lbnRSZWdpc3RlckV4ZWN1dG9yVmFsaWRhdGVQaWxs
-          YXJOYW1lTGVuZ3RoKHQgKnRlc3RpbmcuVCkgeworCW1ldGhvZCA6PSAmU2V0dGxlbWVudFJlZ2lzdGVyRXhlY3V0b3JNZXRo
-          b2R7TWV0aG9kTmFtZTogZGVmaW5pdGlvbi5TZXR0bGVtZW50UmVnaXN0ZXJFeGVjdXRvck1ldGhvZE5hbWV9CisJZm9yIF8s
-          IHRjIDo9IHJhbmdlIFtdc3RydWN0IHsKKwkJbGFiZWwgc3RyaW5nCisJCW5hbWUgIHN0cmluZworCQl3YW50ICBlcnJvcgor
-          CX17CisJCXsiZW1wdHkiLCAiIiwgY29uc3RhbnRzLkVyckludmFsaWROYW1lfSwKKwkJeyJhdCB0aGUgbGltaXQiLCBzdHJp
-          bmdzLlJlcGVhdCgiYSIsIGNvbnN0YW50cy5QaWxsYXJOYW1lTGVuZ3RoTWF4KSwgbmlsfSwKKwkJeyJhYm92ZSB0aGUgbGlt
-          aXQiLCBzdHJpbmdzLlJlcGVhdCgiYSIsIGNvbnN0YW50cy5QaWxsYXJOYW1lTGVuZ3RoTWF4KzEpLCBjb25zdGFudHMuRXJy
-          SW52YWxpZE5hbWV9LAorCX0geworCQl0LlJ1bih0Yy5sYWJlbCwgZnVuYyh0ICp0ZXN0aW5nLlQpIHsKKwkJCWRhdGEsIGVy
-          ciA6PSBkZWZpbml0aW9uLkFCSVNldHRsZW1lbnQuUGFja01ldGhvZChtZXRob2QuTWV0aG9kTmFtZSwgdGMubmFtZSwgdHlw
-          ZXMuQWRkcmVzc3t9KQorCQkJY29tbW9uLkZhaWxJZkVycih0LCBlcnIpCisJCQlibG9jayA6PSAmbm9tLkFjY291bnRCbG9j
-          a3tBbW91bnQ6IGJpZy5OZXdJbnQoMCksIERhdGE6IGRhdGF9CisJCQlpZiBlcnIgOj0gbWV0aG9kLlZhbGlkYXRlU2VuZEJs
-          b2NrKGJsb2NrKTsgZXJyICE9IHRjLndhbnQgeworCQkJCXQuRmF0YWxmKCJnb3QgJXYsIHdhbnQgJXYiLCBlcnIsIHRjLndh
-          bnQpCisJCQl9CisJCX0pCisJfQorfQorCitmdW5jIFRlc3RTZXR0bGVtZW50UGF1c2VWYWxpZGF0ZUdsb2JhbERvbWFpbih0
-          ICp0ZXN0aW5nLlQpIHsKKwltZXRob2QgOj0gJlNldHRsZW1lbnRQYXVzZU1ldGhvZHtNZXRob2ROYW1lOiBkZWZpbml0aW9u
-          LlNldHRsZW1lbnRQYXVzZU1ldGhvZE5hbWV9CisJZm9yIF8sIHRjIDo9IHJhbmdlIFtdc3RydWN0IHsKKwkJbGFiZWwgICAg
-          c3RyaW5nCisJCWRvbWFpbklEIHVpbnQzMgorCQlnbG9iYWwgICBib29sCisJCXdhbnQgICAgIGVycm9yCisJfXsKKwkJeyJn
-          bG9iYWwgc2NvcGUiLCAwLCB0cnVlLCBuaWx9LAorCQl7ImRvbWFpbiBzY29wZSIsIDEsIGZhbHNlLCBuaWx9LAorCQl7Imds
-          b2JhbCBzY29wZSB3aXRoIGEgZG9tYWluIiwgMSwgdHJ1ZSwgY29uc3RhbnRzLkVyckZvcmJpZGRlblBhcmFtfSwKKwl9IHsK
-          KwkJdC5SdW4odGMubGFiZWwsIGZ1bmModCAqdGVzdGluZy5UKSB7CisJCQlkYXRhLCBlcnIgOj0gZGVmaW5pdGlvbi5BQklT
-          ZXR0bGVtZW50LlBhY2tNZXRob2QobWV0aG9kLk1ldGhvZE5hbWUsIHRjLmRvbWFpbklELCB0Yy5nbG9iYWwsIGRlZmluaXRp
-          b24uUGF1c2VTY29wZVN1Ym1pdCwgdHJ1ZSkKKwkJCWNvbW1vbi5GYWlsSWZFcnIodCwgZXJyKQorCQkJYmxvY2sgOj0gJm5v
-          bS5BY2NvdW50QmxvY2t7QW1vdW50OiBiaWcuTmV3SW50KDApLCBEYXRhOiBkYXRhfQorCQkJaWYgZXJyIDo9IG1ldGhvZC5W
-          YWxpZGF0ZVNlbmRCbG9jayhibG9jayk7IGVyciAhPSB0Yy53YW50IHsKKwkJCQl0LkZhdGFsZigiZ290ICV2LCB3YW50ICV2
-          IiwgZXJyLCB0Yy53YW50KQorCQkJfQorCQl9KQorCX0KK30KKwogdHlwZSBsZWFmRmllbGQgc3RydWN0IHsKIAluYW1lICBz
-          dHJpbmcKIAl3aWR0aCBpbnQKZGlmZiAtLWdpdCBhL3ZtL3BsYXNtYV9lbWJlZGRlZF90ZXN0LmdvIGIvdm0vcGxhc21hX2Vt
-          YmVkZGVkX3Rlc3QuZ28KaW5kZXggMTgxNzkyMDcwNDVlN2QyN2I3ZGRiMDMwZjAxZGQzNjM5YTY5YmU5MS4uZGEwNmY4NTFh
-          OWU5Y2EzZTQwZDgyMzZlYjFiZTE1MDA1MmIwMWFiYSAxMDA2NDQKLS0tIGEvdm0vcGxhc21hX2VtYmVkZGVkX3Rlc3QuZ28K
-          KysrIGIvdm0vcGxhc21hX2VtYmVkZGVkX3Rlc3QuZ28KQEAgLTMsMTAgKzMsMzkgQEAgcGFja2FnZSB2bQogaW1wb3J0ICgK
-          IAkidGVzdGluZyIKIAorCSJnaXRodWIuY29tL3plbm9uLW5ldHdvcmsvZ28temVub24vY2hhaW4vbm9tIgorCSJnaXRodWIu
-          Y29tL3plbm9uLW5ldHdvcmsvZ28temVub24vY29tbW9uL3R5cGVzIgogCSJnaXRodWIuY29tL3plbm9uLW5ldHdvcmsvZ28t
-          emVub24vdmVyaWZpZXIiCiAJImdpdGh1Yi5jb20vemVub24tbmV0d29yay9nby16ZW5vbi92bS9jb25zdGFudHMiCisJImdp
-          dGh1Yi5jb20vemVub24tbmV0d29yay9nby16ZW5vbi92bS92bV9jb250ZXh0IgogKQogCit0eXBlIHNldHRsZW1lbnRQbGFz
-          bWFDb250ZXh0IHN0cnVjdHsgdm1fY29udGV4dC5BY2NvdW50Vm1Db250ZXh0IH0KKworZnVuYyAoc2V0dGxlbWVudFBsYXNt
-          YUNvbnRleHQpIElzQWNjZWxlcmF0b3JTcG9ya0VuZm9yY2VkKCkgYm9vbCAgICAgICAgeyByZXR1cm4gZmFsc2UgfQorZnVu
-          YyAoc2V0dGxlbWVudFBsYXNtYUNvbnRleHQpIElzQnJpZGdlQW5kTGlxdWlkaXR5U3BvcmtFbmZvcmNlZCgpIGJvb2wgeyBy
-          ZXR1cm4gZmFsc2UgfQorZnVuYyAoc2V0dGxlbWVudFBsYXNtYUNvbnRleHQpIElzSHRsY1Nwb3JrRW5mb3JjZWQoKSBib29s
-          ICAgICAgICAgICAgICAgeyByZXR1cm4gZmFsc2UgfQorZnVuYyAoc2V0dGxlbWVudFBsYXNtYUNvbnRleHQpIElzRHluYW1p
-          Y1BsYXNtYVNwb3JrRW5mb3JjZWQoKSBib29sICAgICAgeyByZXR1cm4gZmFsc2UgfQorZnVuYyAoc2V0dGxlbWVudFBsYXNt
-          YUNvbnRleHQpIElzUHRsY1Nwb3JrRW5mb3JjZWQoKSBib29sICAgICAgICAgICAgICAgeyByZXR1cm4gZmFsc2UgfQorZnVu
-          YyAoc2V0dGxlbWVudFBsYXNtYUNvbnRleHQpIElzT2ZmY2hhaW5FeGVjdXRpb25TcG9ya0VuZm9yY2VkKCkgYm9vbCAgeyBy
-          ZXR1cm4gdHJ1ZSB9CisKK2Z1bmMgVGVzdFNldHRsZW1lbnRCYXNlUGxhc21hRGF0YUxlbmd0aCh0ICp0ZXN0aW5nLlQpIHsK
-          KwlibG9jayA6PSAmbm9tLkFjY291bnRCbG9ja3sKKwkJVG9BZGRyZXNzOiB0eXBlcy5TZXR0bGVtZW50Q29udHJhY3QsCisJ
-          CURhdGE6ICAgICAgbWFrZShbXWJ5dGUsIGNvbnN0YW50cy5NYXhEYXRhTGVuZ3RoKzEpLAorCX0KKwljdHggOj0gc2V0dGxl
-          bWVudFBsYXNtYUNvbnRleHR7fQorCWlmIF8sIGVyciA6PSBHZXRCYXNlUGxhc21hRm9yQWNjb3VudEJsb2NrKGN0eCwgYmxv
-          Y2spOyBlcnIgIT0gdmVyaWZpZXIuRXJyQUJEYXRhVG9vQmlnIHsKKwkJdC5GYXRhbGYoImFib3ZlIHRoZSBsaW1pdDogZ290
-          ICV2LCB3YW50ICV2IiwgZXJyLCB2ZXJpZmllci5FcnJBQkRhdGFUb29CaWcpCisJfQorCisJLy8gQXQgdGhlIGxpbWl0IHRo
-          ZSBieXRlcyByZWFjaCBtZXRob2QgbG9va3VwIGFuZCBmYWlsIGFzIGFuIHVua25vd24gc2VsZWN0b3IuCisJYmxvY2suRGF0
-          YSA9IGJsb2NrLkRhdGFbOmNvbnN0YW50cy5NYXhEYXRhTGVuZ3RoXQorCWlmIF8sIGVyciA6PSBHZXRCYXNlUGxhc21hRm9y
-          QWNjb3VudEJsb2NrKGN0eCwgYmxvY2spOyBlcnIgIT0gY29uc3RhbnRzLkVyckNvbnRyYWN0TWV0aG9kTm90Rm91bmQgewor
-          CQl0LkZhdGFsZigiYXQgdGhlIGxpbWl0OiBnb3QgJXYsIHdhbnQgJXYiLCBlcnIsIGNvbnN0YW50cy5FcnJDb250cmFjdE1l
-          dGhvZE5vdEZvdW5kKQorCX0KK30KKwogLy8gRW1iZWRkZWRTZW5kQmFzZVBsYXNtYSBwcmljZXMgdGhlIGFyZ3VtZW50IGJ5
-          dGVzIG9mIGFuIGVtYmVkZGVkIHNlbmQgcGFzdAogLy8gdGhlIDQtYnl0ZSBzZWxlY3RvciBhbmQgYm91bmRzIHRoZSB3aG9s
-          ZSBEYXRhIGF0IE1heERhdGFMZW5ndGguCiBmdW5jIFRlc3RFbWJlZGRlZFNlbmRCYXNlUGxhc21hKHQgKnRlc3RpbmcuVCkg
-          ewo=
-          PATCH
-              test "$(git write-tree)" = 27c3bdbd592ed00ded35eac63c5e9ea33e223ac7
-              printf 'ZENO_CANDIDATE %s\n' 2801f2723fa7f0f6eaf00c2a35010a540108d04e
-              ;;
-            Executor)
-              base64 -d <<'PATCH' | git apply --index
-          ZGlmZiAtLWdpdCBhL2ludGVybmFsL3JlY292ZXJ5L2Jvb3QuZ28gYi9pbnRlcm5hbC9yZWNvdmVyeS9ib290LmdvCmluZGV4
-          IDNlODA3OGQ2NmNjMjM4OTk0NzdkOTczZWE3MWViMmY5MDEwYjI1ZDcuLjYxYTFiNjRjZDI0NjkxNTIyMWU1MGYzYWMwY2Rk
-          OGMxNjMxMWQyNjQgMTAwNjQ0Ci0tLSBhL2ludGVybmFsL3JlY292ZXJ5L2Jvb3QuZ28KKysrIGIvaW50ZXJuYWwvcmVjb3Zl
-          cnkvYm9vdC5nbwpAQCAtNjA1LDI0ICs2MDUsMTEgQEAgZnVuYyBtb21lbnR1bUhhc2hlcyhtb21zIFtdKm5vbS5EZXRhaWxl
-          ZE1vbWVudHVtKSBtYXBbdWludDY0XXR5cGVzLkhhc2ggewogLy8gVGhlIGNhbGxlciBidWlsZHMgYSBmcmVzaCBGb2xsb3dl
-          ciBhdCB0aGUgcmV0dXJuZWQgUG9zaXRpb24sIHNvIHRoZSBuZXh0IGV4cGVjdGVkIG9yZGluYWwKIC8vIHJvbGxzIGJhY2sg
-          d2l0aCB0aGUgY3Vyc29yLgogLy8KLS8vIFJvbGxiYWNrIGxlYXZlcyB0aGUgcGx1Z2luJ3MgbG9jYWwgY29kZSBzdG9yZSBh
-          bG9uZS4gVGhlIGxvb3AgdGhlbgotLy8gY2FsbHMgZG9tYWluLlBydW5lcidzIFJld2luZCBhdCB0aGUgcmV0dXJuZWQgcG9z
-          aXRpb24sIHdoaWNoIGRyb3BzCi0vLyB0aGUgcHJ1bmUgYm9va2tlZXBpbmcgYWJvdmUgaXQ7IGNodW5rcyBhbmQgcGVuZGlu
-          ZyByZWNvcmRzIGFyZSBub3QKLS8vIHJvbGxlZCBiYWNrLiBBIHJlcGxheWVkIGNhbm9uaWNhbCBEZXBsb3lTdGFydEFyZ3MK
-          LS8vIGRlbGV0ZXMgZXZlcnkgY2h1bmsgc2xvdCBhbmQgdGhlIHBlbmRpbmcgcmVjb3JkIGZvciBpdHMgKGRlcGxveWVyLAot
-          Ly8gY29kZV9oYXNoKSBiZWZvcmUgcmV3cml0aW5nIHRoZW0sIHNvIGEgcmV0cmFjdGVkIHN0YXJ0J3Mgc2xvdHMgYXJlCi0v
-          LyByZXdyaXR0ZW4gaWRlbXBvdGVudGx5LCBhbmQgYSBmaW5hbGl6ZSBvciB1cGdyYWRlIG5hbWluZyBhIGNvZGVfaGFzaAot
-          Ly8gd2hvc2Ugc3RhcnQgd2FzIHJldHJhY3RlZCBpcyBub3QgYW4gaW5wdXQgYXQgYWxsLCBiZWNhdXNlIFNldHRsZW1lbnQK
-          LS8vIGFjY2VwdGVkIG5vIG1hdGNoaW5nIHN0YXJ0IG9uIHRoZSBjYW5vbmljYWwgY2hhaW4uIFJlcGxheSByZXdyaXRlcwot
-          Ly8gZXZlcnkgY2h1bmsgYSBjYW5vbmljYWwgZmluYWxpemUgYXNzZW1ibGVzLCBiZWNhdXNlIFNldHRsZW1lbnQKLS8vIGFj
-          Y2VwdHMgYSBmaW5hbGl6ZSBvbmx5IG9uY2UgZXZlcnkgY2h1bmsgaXMgcHJlc2VudC4gVGhlIHVucmVwYWlyZWQKLS8vIHBh
-          dGg6IHRoZSByZXRyYWN0ZWQgYnJhbmNoIHNhdyBhIHBlbmRpbmcgcmVjb3JkIGV4cGlyZSBhbmQgYWNjZXB0ZWQgYQotLy8g
-          c2Vjb25kIERlcGxveUNvbnRyYWN0U3RhcnQgZm9yIHRoZSBzYW1lIGRlcGxveWVyIGFuZCBjb2RlX2hhc2guIFRoYXQKLS8v
-          IHNlY29uZCByZWNvcmQgc3Vydml2ZXMgdGhlIHJvbGxiYWNrLCBhbmQgYSBjYW5vbmljYWwgZmluYWxpemUgZm9yIHRoZQot
-          Ly8gZmlyc3QgcmVjb3JkIGFzc2VtYmxlcyBhZ2FpbnN0IGl0LiBSZWNvcmRzIGFyZSBrZXllZCBieSAoZGVwbG95ZXIsCi0v
-          LyBjb2RlX2hhc2gpLCBzbyBhbm90aGVyIGRlcGxveWVyJ3Mgc3RhcnQgY2Fubm90IHJlYWNoIHRoZSByZWNvcmQuIFRoZQot
-          Ly8gb3BlcmF0b3IgcmVtZWR5IGlzIHRvIHN0b3AgdGhlIGV4ZWN1dG9yLCByZW1vdmUgdGhlIGRvbWFpbiBkaXJlY3RvcnkK
-          LS8vIGFuZCBhbnkgcGx1Z2luIHN0YXRlIGtlcHQgb3V0c2lkZSBpdCwgYW5kIHJlLXN5bmMgZnJvbSBnZW5lc2lzLgorLy8g
-          Um9sbGJhY2sgcmVzdG9yZXMgdGhlIGxlZGdlciBwb3NpdGlvbiBhbmQgc3RhdGUgdHJpZS4gQmVmb3JlIHJlcGxheSwKKy8v
-          IHRoZSBsb29wIGNhbGxzIGRvbWFpbi5QcnVuZXIncyBSZXdpbmQgYXQgdGhlIHJlY292ZXJlZCBzbmFwc2hvdC4gVGhlCisv
-          LyBXQVNNIHBsdWdpbiB1c2VzIGRlcGxveV91bmRvIHJlY29yZHMgdG8gcmVzdG9yZSBwZW5kaW5nIGRlcGxveW1lbnRzCisv
-          LyBhbmQgc3RhZ2VkIGNodW5rcywgYW5kIGRyb3BzIHJldHJhY3RlZCBjb25zdW1wdGlvbiBtYXJrcy4gVGhlIHJlc3RvcmVk
-          CisvLyBzdGF0ZSBjb250aW51ZXMgdG8gc2VsZWN0IHJldXNhYmxlIGNvbnRlbnQtYWRkcmVzc2VkIGNvZGUgYnkgaGFzaC4K
-          IGZ1bmMgUm9sbGJhY2soY2ZnIENvbmZpZywgZm9ya1BhcmVudCB1aW50NjQpIChSZWFkeSwgZXJyb3IpIHsKIAlpZiBlcnIg
-          Oj0gY2ZnLnZhbGlkYXRlKG5lZWREb21haW4pOyBlcnIgIT0gbmlsIHsKIAkJcmV0dXJuIFJlYWR5e30sIGVycgo=
-          PATCH
-              test "$(git write-tree)" = df7059080c46b6f87d99f5fe0967f4148157e952
-              printf 'ZENO_CANDIDATE %s\n' 571697d9c822b1ab14378bcd1bebaf475d06dbcf
-              ;;
-          esac
-          git diff --cached --check
-          git diff --exit-code
-          test "$(go version)" = 'go version go1.23.12 linux/amd64'
+          printf 'ZENO_CANDIDATE %s\n' "$(git rev-parse HEAD)"
+          test "$(go version)" = "go version go1.23.12 linux/amd64"
           if [ "$TARGET" = Executor ]; then
             test "$(git -C ../../zenon-network/go-zenon rev-parse HEAD)" = 2835c436b197fece5c76adf4ba8dc1decca2e3ea
           fi
-      - name: Run focused and repository-wide suites
-        working-directory: checkout/zeno/candidate
-        shell: bash
-        run: |
-          python3 - <<'PY'
+          go test -p=2 -mod=readonly -count=1 -covermode=count -coverprofile="$RUNNER_TEMP/guards.cover" -run "$FILTER" -json "$PACKAGE" > "$RUNNER_TEMP/guard-tests.jsonl"
+          python3 - "$PWD" "$RUNNER_TEMP/guards.cover" "$RUNNER_TEMP/guard-tests.jsonl" <<'PY'
           import json
           import os
-          import subprocess
+          from pathlib import Path
+          import re
+          import sys
 
-          focused = {
-              "Trie": [
-                  ("short", ["-short", "./common/trie"]),
-                  ("full-rounds", ["-run", "^TestNodeTreeClusteredEditsMatchRebuild$", "./common/trie"]),
-              ],
-              "Settlement": [
-                  ("boundaries", ["./vm", "./vm/embedded/implementation", "./rpc/api/embedded"]),
-                  ("settlement-integration", ["-run", "^TestSettlement", "./vm/embedded/tests"]),
-              ],
-              "Executor": [
-                  ("engine-and-recovery", ["./plugins/wasm/internal/engine", "./plugins/wasm/zenoexec", "./runtime", "./internal/batch", "./internal/recovery"]),
-              ],
-          }
           target = os.environ["TARGET"]
-          command = ["go", "test", "-p=2", "-parallel=2", "-mod=readonly", "-modcacherw", "-count=1", "-timeout=25m", "-json"]
-          failed = False
-          for suite, options in focused[target] + [("full", ["./..."])]:
-              actual = command + options
-              print(" ".join(actual), flush=True)
-              tests = dict.fromkeys(("pass", "fail", "skip"), 0)
-              packages = tests.copy()
-              with subprocess.Popen(actual, stdout=subprocess.PIPE, text=True, errors="replace") as process:
-                  for line in process.stdout:
-                      try:
-                          event = json.loads(line)
-                      except json.JSONDecodeError:
-                          continue
-                      action = event.get("Action")
-                      if action not in tests:
-                          continue
-                      counts = tests if event.get("Test") else packages
-                      counts[action] += 1
-                      if action == "fail":
-                          print("ZENO_TEST_FAILURE " + json.dumps({"package": event.get("Package"), "test": event.get("Test")}), flush=True)
-                  code = process.wait()
-              result = {"target": target, "suite": suite, "exit": code, "tests": tests, "packages": packages}
-              print("ZENO_POLISH_RESULT " + json.dumps(result, sort_keys=True), flush=True)
-              failed = failed or code != 0 or tests["pass"] == 0
-          raise SystemExit(int(failed))
+          selectors = {
+              "Settlement": (
+                  "vm/embedded/implementation/settlement.go",
+                  {
+                      "out_of_range_rejection": "return constants.ErrSettlementWithdrawalInputRange",
+                      "declared_debit_cap": "return flow.WithdrawalDebit, nil",
+                      "withdrawal_cap_rejection": "return constants.ErrSettlementWithdrawalCapExceeded",
+                  },
+              ),
+              "Executor": (
+                  "plugins/wasm/internal/engine/engine.go",
+                  {
+                      "result_limit_rejection": "out.Kind = ResultTooLarge",
+                      "result_copy": "out.ResultBlob = append([]byte(nil), view...)",
+                  },
+              ),
+          }
+          filename, selected = selectors[target]
+          root = Path(sys.argv[1])
+          profile = Path(sys.argv[2])
+          events = Path(sys.argv[3])
+          lines = (root / filename).read_text().splitlines()
+          entries = []
+          for record in profile.read_text().splitlines()[1:]:
+              location, _, count = record.rsplit(" ", 2)
+              path, positions = location.rsplit(":", 1)
+              if not path.endswith("/" + filename):
+                  continue
+              match = re.fullmatch(r"(\d+)\.(\d+),(\d+)\.(\d+)", positions)
+              if match is None:
+                  raise ValueError(positions)
+              start_line, start_col, end_line, end_col = map(int, match.groups())
+              entries.append(((start_line, start_col), (end_line, end_col), int(count)))
+
+          markers = {}
+          for name, marker in selected.items():
+              matches = [(index, line.index(marker) + 1) for index, line in enumerate(lines, 1) if line.lstrip().startswith(marker)]
+              if len(matches) != 1:
+                  raise ValueError("Expected a unique marker for " + name)
+              at = matches[0]
+              values = [count for first, last, count in entries if first <= at < last]
+              if len(values) != 1:
+                  raise ValueError("Expected one counter for " + name)
+              markers[name] = {"line": at[0], "executions": values[0]}
+
+          states = {"pass":0, "fail":0, "skip":0}
+          for line in events.read_text().splitlines():
+              row = json.loads(line)
+              if row.get("Test") and row["Action"] in states:
+                  states[row["Action"]] += 1
+          if states["fail"] or not states["pass"]:
+              raise ValueError("Expected a passing test selection")
+          print("ZENO_GUARD_COVERAGE " + json.dumps({"target":target, "tests":states, "markers":markers}, sort_keys=True))
           PY
   sdk:
-    name: TypeScript SDK baseline
+    name: TypeScript SDK
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -251,8 +137,28 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.22.3'
-      - shell: bash
+      - name: Measure the existing SMT tests
+        shell: bash
         run: |
           test "$(git rev-parse HEAD)" = 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
+          printf 'ZENO_CANDIDATE %s\n' "$(git rev-parse HEAD)"
           npm ci --no-audit --no-fund
-          npm test && npm run build
+          ./node_modules/.bin/c8 --reporter=json --reports-dir "$RUNNER_TEMP/smt-coverage" ./node_modules/.bin/mocha -r tsx test/state/smt.spec.ts
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict"
+          import { readFileSync } from "node:fs"
+
+          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/smt-coverage/coverage-final.json", "utf8"))
+          const matches = Object.values(report).filter(file => file.path.endsWith("/src/state/smt.ts"))
+          assert.equal(matches.length, 1)
+          const source = readFileSync("src/state/smt.ts", "utf8").split("\n")
+          const loc = source.map((text, index) => ({text, line:index + 1})).filter(row => row.text.includes('throw new SmtProofError("zero sibling stored")'))
+          assert.equal(loc.length, 1)
+          const file = matches[0]
+          const id = Object.keys(file.statementMap).filter(key => file.statementMap[key].start.line === loc[0].line)
+          assert.equal(id.length, 1)
+          console.log("ZENO_GUARD_COVERAGE " + JSON.stringify({
+            target: "TypeScript SDK",
+            markers: {zero_sibling_rejection: {line:loc[0].line, executions:file.s[id[0]]}},
+          }))
+          JS
