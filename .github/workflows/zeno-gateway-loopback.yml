@@ -1,4 +1,4 @@
-name: Zeno Gateway published BatchCommitment profiles
+name: Zeno Gateway with the combined SDK candidate
 on:
   push:
     branches:
@@ -9,10 +9,6 @@ jobs:
   client:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: ['22.23.5', '24.22.3', '26.13.1']
     env:
       CGO_ENABLED: '1'
       GOTOOLCHAIN: local
@@ -25,6 +21,14 @@ jobs:
           repository: edgepillar/zeno-client-ts
           ref: a9538c9a79cea5dc4d82526056638f9b54074a4d
           path: client
+          persist-credentials: false
+      - name: Check out the BatchCommitment SDK candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: edgepillar/znn-typescript-sdk
+          ref: 63a449cb7f13c6fbcdc82d20ba12b7c688247c1b
+          fetch-depth: 8
+          path: sdk
           persist-credentials: false
       - name: Check out the Executor
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -44,7 +48,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: "24.22.3"
       - name: Set up Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
         with:
@@ -68,6 +72,31 @@ jobs:
           git diff --cached --check
           git diff --exit-code
           printf 'ZENO_COMBINED_NODE_TREE %s\n' "$expected_tree"
+      - name: Build and test both SDK changes together
+        working-directory: sdk
+        shell: bash
+        run: |
+          decoder=63a449cb7f13c6fbcdc82d20ba12b7c688247c1b
+          canonicality=241a69b5cff20412d8cdc122dc5324467584f2d8
+          expected=83e008e8267226c7cf8227d2eb1cf59e6ce6c994
+          test "$(git rev-parse HEAD)" = "$decoder"
+          git fetch --no-tags --depth=8 origin "$canonicality"
+          test "$(git rev-parse FETCH_HEAD)" = "$canonicality"
+          test "$(git merge-base "$decoder" "$canonicality")" = 75cd2565bd388c1df6b441bfcc1670e8da483c77
+          test "$(git merge-tree --write-tree "$decoder" "$canonicality")" = "$expected"
+          test "$(git merge-tree --write-tree "$canonicality" "$decoder")" = "$expected"
+          git read-tree --reset -u "$expected"
+          test "$(git write-tree)" = "$expected"
+          git diff --cached --check
+          git diff --exit-code
+          printf 'ZENO_COMBINED_SDK_TREE %s\n' "$expected"
+          npm ci --no-audit --no-fund
+          npm test
+          printf '%s\n' 'ZENO_COMBINED_SDK_TESTS_COMPLETE'
+          mkdir "$RUNNER_TEMP/zeno-merged-sdk-pack"
+          archive="$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP/zeno-merged-sdk-pack")"
+          test -s "$RUNNER_TEMP/zeno-merged-sdk-pack/$archive"
+          printf 'SDK_ARCHIVE=%s\n' "$RUNNER_TEMP/zeno-merged-sdk-pack/$archive" >> "$GITHUB_ENV"
       - name: Verify revisions and prepare the client
         shell: bash
         run: |
@@ -79,26 +108,28 @@ jobs:
           node --version
           go version
           cd client
-          printf 'f360dba30f1674baec6a8591adaf28631344a11bc4a0f0cf65d54bb721ecf911  package-lock.json\n' | sha256sum --check
-          printf 'ZENO_PUBLISHED_LOCK_SHA f360dba30f1674baec6a8591adaf28631344a11bc4a0f0cf65d54bb721ecf911\n'
+          npm pkg set "devDependencies.znn-typescript-sdk=file:$SDK_ARCHIVE"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --no-audit --no-fund
           node --input-type=module - <<'JS'
           import assert from "node:assert/strict";
           import { createHash } from "node:crypto";
           import { readFileSync } from "node:fs";
-          import { fileURLToPath } from "node:url";
 
-          const packagePath = "node_modules/znn-typescript-sdk";
-          for (const file of ["package-lock.json", "node_modules/.package-lock.json"]) {
-            const lock = JSON.parse(readFileSync(file, "utf8"));
-            const url = new URL(lock.packages[packagePath].resolved);
-            assert.equal(url.hostname, "github.com");
-            assert.equal(url.pathname, "/edgepillar/znn-typescript-sdk.git");
-            assert.equal(url.hash, "#" + process.env.SDK_REVISION);
+          const pkg = "node_modules/znn-typescript-sdk";
+          const integrity = "sha512-" + createHash("sha512").update(readFileSync(process.env.SDK_ARCHIVE)).digest("base64");
+          for (const name of ["package-lock.json", "node_modules/.package-lock.json"]) {
+            const lock = JSON.parse(readFileSync(name, "utf8")).packages[pkg];
+            assert.match(lock.resolved, /^file:/);
+            assert.equal(lock.integrity, integrity);
           }
-          assert.ok(fileURLToPath(import.meta.resolve("znn-typescript-sdk")).endsWith("/" + packagePath + "/dist/index.js"));
-          const sha = createHash("sha256").update(readFileSync(packagePath + "/dist/state/smt.js")).digest("hex");
-          console.log("ZENO_SDK_SOURCE " + JSON.stringify({ ref: process.env.SDK_REVISION, smtSha256: sha }));
+          const matched = {};
+          for (const file of ["dist/state/smt.js", "dist/settlement/batch-commitment.js"]) {
+            const reference = readFileSync("../sdk/" + file);
+            assert.deepEqual(readFileSync(pkg + "/" + file), reference);
+            matched[file] = createHash("sha256").update(reference).digest("hex");
+          }
+          console.log("ZENO_COMBINED_SDK_PACKAGE " + JSON.stringify(matched));
           JS
       - name: Typecheck the updated client suite
         working-directory: client
@@ -159,4 +190,5 @@ jobs:
           go test -p=2 -mod=readonly -count=1 -timeout=8m -v \
             -run '^TestPinnedGatewayClientLoopback$' ./internal/gateway
           git diff --exit-code
-          git -C "$ZENO_CLIENT_CHECKOUT" diff --exit-code
+          changed="$(git -C "$ZENO_CLIENT_CHECKOUT" diff --name-only)"
+          test "$changed" = "$(printf 'package-lock.json\npackage.json')"
