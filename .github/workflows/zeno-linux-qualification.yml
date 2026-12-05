@@ -1,4 +1,4 @@
-name: Zeno current combined Go compatibility
+name: Zeno SMT V1 positive proof conformance
 on:
   push:
     branches:
@@ -6,13 +6,11 @@ on:
 permissions:
   contents: read
 jobs:
-  compatibility:
-    name: Current combined node and Executor
+  conformance:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
       CGO_ENABLED: '1'
-      GOFLAGS: -mod=readonly -p=2
       GOTOOLCHAIN: local
       GOWORK: 'off'
     steps:
@@ -20,106 +18,103 @@ jobs:
         with:
           repository: edgepillar/go-zenon
           ref: 5d802242d5272c1138bdf4db6fb31e82b7d371ce
-          fetch-depth: 12
-          path: checkout/zenon-network/go-zenon
+          path: go-zenon
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          repository: edgepillar/zeno-executor
-          ref: 571697d9c822b1ab14378bcd1bebaf475d06dbcf
-          path: checkout/zeno/zeno-executor
+          repository: edgepillar/znn-typescript-sdk
+          ref: 241a69b5cff20412d8cdc122dc5324467584f2d8
+          path: sdk
           persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: edgepillar/zeno-docs
+          ref: 495d95ce7eef53c6daa25f3623b2dd1463f67e5f
+          path: docs
+          persist-credentials: false
+      - name: Verify all three fixture copies and source revisions
+        shell: bash
+        run: |
+          test "$(git -C go-zenon rev-parse HEAD)" = 5d802242d5272c1138bdf4db6fb31e82b7d371ce
+          test "$(git -C sdk rev-parse HEAD)" = 241a69b5cff20412d8cdc122dc5324467584f2d8
+          test "$(git -C docs rev-parse HEAD)" = 495d95ce7eef53c6daa25f3623b2dd1463f67e5f
+          sha=d57aa52a683b2b768de16e6212058af9079125aca54feb2fdf007e9ba8c5568f
+          for path in docs/artifacts/smt-v1-test-vectors.json go-zenon/common/trie/testdata/smt-v1-test-vectors.json sdk/test/fixtures/smt-v1-test-vectors.json; do
+            printf '%s  %s\n' "$sha" "$path" | sha256sum --check
+          done
+          cmp docs/artifacts/smt-v1-test-vectors.json go-zenon/common/trie/testdata/smt-v1-test-vectors.json
+          cmp docs/artifacts/smt-v1-test-vectors.json sdk/test/fixtures/smt-v1-test-vectors.json
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
         with:
           go-version: '1.23.12'
           cache: false
-      - name: Verify both PRs and materialize the combined node
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Verify the vectors and the public Go path verifiers
         shell: bash
-        working-directory: checkout/zenon-network/go-zenon
+        working-directory: go-zenon
         run: |
-          trie=5d802242d5272c1138bdf4db6fb31e82b7d371ce
-          settlement=2801f2723fa7f0f6eaf00c2a35010a540108d04e
-          base=a818308382ca23e280bc14e9481889bb13ceb604
-          expected_tree=9b871bcf9fae3e7d1fd2b3031e99f409b99a9092
-          test "$(git rev-parse HEAD)" = "$trie"
-          git fetch --no-tags --depth=12 origin "$settlement"
-          test "$(git rev-parse FETCH_HEAD)" = "$settlement"
-          test "$(git merge-base "$trie" "$settlement")" = "$base"
-          test "$(git merge-tree --write-tree "$trie" "$settlement")" = "$expected_tree"
-          test "$(git merge-tree --write-tree "$settlement" "$trie")" = "$expected_tree"
-          git read-tree --reset -u "$expected_tree"
-          test "$(git write-tree)" = "$expected_tree"
-          git diff --cached --check
-          git diff --exit-code
-          printf 'ZENO_CURRENT_COMBINED_TREE %s\n' "$expected_tree"
-      - name: Run selected compatibility checks
-        shell: bash
-        run: |
-          test "$(go version)" = 'go version go1.23.12 linux/amd64'
-          python3 - <<'PY'
-          import json
-          import re
-          import subprocess
+          driver=common/trie/frozen_v1_public_verifiers_test.go
+          test ! -e "$driver" && test ! -L "$driver"
+          trap 'rm -f -- "$driver"' EXIT
+          cat > "$driver" <<'GO'
+          package trie
 
-          node = "checkout/zenon-network/go-zenon"
-          executor = "checkout/zeno/zeno-executor"
-          packages_and_tests = (
-              (
-                  "settlement",
-                  node,
-                  ["./vm/embedded/implementation"],
-                  [
-                      "TestRegisterWithdrawal_RegistersAndEnqueues",
-                      "TestRegisterWithdrawal_TotalsArePerBatchAndAsset",
-                      "TestRegisterWithdrawal_MessagesOfOneBatchRegisterIndependently",
-                      "TestReleaseWithdrawals_KeepsCustodyInvariant",
-                      "TestWithdrawalPositionInBatch",
-                      "TestContractWithdrawalLimit",
-                  ],
-              ),
-              (
-                  "executor",
-                  executor,
-                  ["./plugins/wasm/internal/engine", "./internal/recovery"],
-                  [
-                      "TestRunReturnsAndMeters",
-                      "TestRunNegativeReturnPassesThrough",
-                      "TestRunResultPointerOutOfBounds",
-                      "TestRunResultBlobIsWholeRange",
-                      "TestBootFresh",
-                      "TestBootAfterCommit",
-                      "TestBootDropsWritesAfterTheLastCommit",
-                  ],
-              ),
+          import (
+              "encoding/json"
+              "os"
+              "testing"
           )
-          assert subprocess.check_output(
-              ["git", "rev-parse", "HEAD"], cwd=executor, text=True
-          ).strip() == "571697d9c822b1ab14378bcd1bebaf475d06dbcf"
-          subprocess.run(["go", "vet", "./common/trie/..."], cwd=node, check=True)
-          print("ZENO_CURRENT_COMBINED_VET trie exit=0", flush=True)
 
-          for label, directory, packages, names in packages_and_tests:
-              selector = "^(" + "|".join(map(re.escape, names)) + ")$"
-              command = ["go", "test", "-count=1", "-timeout=5m", "-json", "-run", selector, *packages]
-              print("ZENO_CURRENT_COMBINED_COMMAND " + json.dumps(command), flush=True)
-              proc = subprocess.run(command, cwd=directory, text=True, stdout=subprocess.PIPE)
-              result = {}
-              for line in proc.stdout.splitlines():
-                  event = json.loads(line)
-                  if event["Action"] in ("fail", "skip") and (event.get("Test") or event["Action"] == "fail"):
-                      print(line)
-                  if event.get("Test") and event["Action"] in ("pass", "fail", "skip"):
-                      result[event["Test"]] = event["Action"]
-              top = {name: value for name, value in result.items() if "/" not in name}
-              sub = {name: value for name, value in result.items() if "/" in name}
-              print("ZENO_CURRENT_COMBINED_RESULT " + json.dumps({
-                  "scope": label,
-                  "exit": proc.returncode,
-                  "tests": top,
-                  "subtests": sub,
-              }, sort_keys=True), flush=True)
-              if proc.returncode or set(top) != set(names) or any(v != "pass" for v in result.values()):
-                  raise SystemExit(proc.returncode or 1)
-              subprocess.run(["go", "vet", *packages], cwd=directory, check=True)
-              print(f"ZENO_CURRENT_COMBINED_VET {label} exit=0", flush=True)
-          PY
+          func TestFrozenV1PublicVerifiers(t *testing.T) {
+              content, err := os.ReadFile("testdata/smt-v1-test-vectors.json")
+              if err != nil {
+                  t.Fatal(err)
+              }
+              var suite smtVectorFile
+              if err := json.Unmarshal(content, &suite); err != nil {
+                  t.Fatal(err)
+              }
+
+              for _, v := range suite.Vectors {
+                  if proof := v.InclusionProof; proof != nil {
+                      t.Run(v.ID+"/inclusion", func(t *testing.T) {
+                          if !proof.Present || proof.Value == nil {
+                              t.Fatal("invalid inclusion fixture")
+                          }
+                          ok, err := VerifyProofByPath(mustHash(t, v.ExpectedRoot), Path(mustHash(t, proof.Key)),
+                              mustDecodeHex(t, *proof.Value), mustDecodeHex(t, proof.Serialized))
+                          if err != nil || !ok {
+                              t.Fatalf("published inclusion proof: accepted=%t, error=%v", ok, err)
+                          }
+                      })
+                  }
+                  if proof := v.NonIncProof; proof != nil {
+                      t.Run(v.ID+"/non-inclusion", func(t *testing.T) {
+                          if proof.Present {
+                              t.Fatal("invalid absence fixture")
+                          }
+                          ok, err := VerifyAbsenceByPath(mustHash(t, v.ExpectedRoot), Path(mustHash(t, proof.Key)),
+                              mustDecodeHex(t, proof.Serialized))
+                          if err != nil || !ok {
+                              t.Fatalf("published absence proof: accepted=%t, error=%v", ok, err)
+                          }
+                      })
+                  }
+              }
+          }
+          GO
+          gofmt -w "$driver"
+          go version
+          go test -mod=readonly -p=2 -count=1 -json \
+            -run '^(TestConformance|TestFrozenV1PublicVerifiers)$' ./common/trie
+      - name: Verify the same proofs in TypeScript
+        shell: bash
+        working-directory: sdk
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+          node node_modules/mocha/bin/mocha.js -r tsx test/state/smt.spec.ts \
+            --grep '^smt-v1-test-vectors ([^ ]+ (inclusion|non-inclusion) proof verifies|is the vendored copy of the specification artifact|pins SHA3-256 of the empty input)$' \
+            --reporter spec
