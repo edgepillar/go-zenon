@@ -70,7 +70,7 @@ jobs:
         shell: bash
         working-directory: console
         run: |
-          npm pkg set "dependencies.znn-typescript-sdk=file:$SDK_ARCHIVE" "dependencies.zeno-client=file:$CLIENT_ARCHIVE"
+          npm pkg set "dependencies.znn-typescript-sdk=github:edgepillar/znn-typescript-sdk#97b397a2b0a3a0156d84cd15a160a47a3b31bc70" "dependencies.zeno-client=github:edgepillar/zeno-client-ts#1008b29b76407de1059ec315bd936f91c604be27"
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --no-audit --no-fund
           node --input-type=module - <<'JS'
@@ -78,26 +78,36 @@ jobs:
           import { createHash } from "node:crypto"
           import { readFileSync, realpathSync } from "node:fs"
           import { execFileSync } from "node:child_process"
+          import { createRequire } from "node:module"
 
           const lock = JSON.parse(readFileSync("package-lock.json", "utf8")).packages
           const installed = JSON.parse(readFileSync("node_modules/.package-lock.json", "utf8")).packages
-          for (const [pkg, archive] of [
-            ["znn-typescript-sdk", process.env.SDK_ARCHIVE],
-            ["zeno-client", process.env.CLIENT_ARCHIVE],
-          ]) {
-            const packageDir = "node_modules/" + pkg
-            const tarball = readFileSync(archive)
-            const integrity = "sha512-" + createHash("sha512").update(tarball).digest("base64")
-            assert.equal(lock[packageDir].integrity, integrity)
-            assert.equal(installed[packageDir].integrity, integrity)
-            const entry = realpathSync(packageDir + "/dist/index.js")
-            assert.equal(realpathSync(new URL(import.meta.resolve(pkg))), entry)
-            const packaged = execFileSync("tar", ["-xOf", archive, "package/dist/index.js"])
-            assert.deepEqual(readFileSync(entry), packaged)
-            console.log("ZENO_PACKAGED_SOURCE " + JSON.stringify({
-              package: pkg, integrity, entrySHA256: createHash("sha256").update(packaged).digest("hex"),
-            }))
+          const entries = [
+            { pkg:"znn-typescript-sdk", repo:"znn-typescript-sdk", ref:"97b397a2b0a3a0156d84cd15a160a47a3b31bc70", archive:process.env.SDK_ARCHIVE, files:["dist/index.js","dist/state/smt.js"] },
+            { pkg:"zeno-client", repo:"zeno-client-ts", ref:"1008b29b76407de1059ec315bd936f91c604be27", archive:process.env.CLIENT_ARCHIVE, files:["dist/index.js","dist/gateway/client.js","dist/gateway/verify.js"] },
+          ]
+          function verifyRef(resolved, entry) {
+            const url = new URL(resolved)
+            assert.equal(url.hostname, "github.com")
+            assert.equal(url.pathname, "/edgepillar/" + entry.repo + ".git")
+            assert.equal(url.hash, "#" + entry.ref)
           }
+          for (const entry of entries) {
+            const packageDir = "node_modules/" + entry.pkg
+            verifyRef(lock[packageDir].resolved, entry)
+            verifyRef(installed[packageDir].resolved, entry)
+            assert.equal(realpathSync(new URL(import.meta.resolve(entry.pkg))), realpathSync(packageDir + "/dist/index.js"))
+            const files = {}
+            for (const name of entry.files) {
+              const packaged = execFileSync("tar", ["-xOf", entry.archive, "package/" + name])
+              assert.deepEqual(readFileSync(packageDir + "/" + name), packaged)
+              files[name] = createHash("sha256").update(packaged).digest("hex")
+            }
+            console.log("ZENO_PACKAGED_SOURCE " + JSON.stringify({ package:entry.pkg, sha:entry.ref, matchingFiles:files }))
+          }
+          const gatewayRequire = createRequire(new URL(import.meta.resolve("zeno-client")))
+          assert.equal(realpathSync(gatewayRequire.resolve("znn-typescript-sdk")), realpathSync(new URL(import.meta.resolve("znn-typescript-sdk"))))
+          console.log("ZENO_SHARED_SDK_ENTRY true")
           JS
       - name: Run the complete Console suite and build
         shell: bash
