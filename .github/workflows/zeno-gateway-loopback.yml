@@ -1,4 +1,4 @@
-name: Zeno Gateway BatchCommitment conformance qualification
+name: Zeno Gateway published BatchCommitment profiles
 on:
   push:
     branches:
@@ -9,6 +9,10 @@ jobs:
   client:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22.23.5', '24.22.3', '26.13.1']
     env:
       CGO_ENABLED: '1'
       GOTOOLCHAIN: local
@@ -19,7 +23,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: edgepillar/zeno-client-ts
-          ref: 1008b29b76407de1059ec315bd936f91c604be27
+          ref: a9538c9a79cea5dc4d82526056638f9b54074a4d
           path: client
           persist-credentials: false
       - name: Check out the Executor
@@ -40,7 +44,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: "24.22.3"
+          node-version: ${{ matrix.node-version }}
       - name: Set up Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
         with:
@@ -67,7 +71,7 @@ jobs:
       - name: Verify revisions and prepare the client
         shell: bash
         run: |
-          test "$(git -C client rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
+          test "$(git -C client rev-parse HEAD)" = a9538c9a79cea5dc4d82526056638f9b54074a4d
           test "$(git -C checkout/zeno/executor rev-parse HEAD)" = 571697d9c822b1ab14378bcd1bebaf475d06dbcf
           test "$(git -C checkout/zenon-network/go-zenon write-tree)" = 9b871bcf9fae3e7d1fd2b3031e99f409b99a9092
           printf 'ZENO_CLIENT_SHA %s\n' "$(git -C client rev-parse HEAD)"
@@ -75,20 +79,8 @@ jobs:
           node --version
           go version
           cd client
-          npm pkg set "devDependencies.znn-typescript-sdk=github:edgepillar/znn-typescript-sdk#$SDK_REVISION"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          patch_file="$RUNNER_TEMP/zeno-client-batch-package.patch"
-          git diff -- package.json package-lock.json > "$patch_file"
-          test "$(wc -c < "$patch_file")" -le 16384
-          printf 'ZENO_BATCH_PACKAGE_DIFF_SHA '
-          sha256sum "$patch_file" | cut -d ' ' -f 1
-          printf 'ZENO_BATCH_PACKAGE_DIFF %s\n' "$(base64 -w0 "$patch_file")"
-          printf 'ZENO_BATCH_LOCK_SHA '
-          sha256sum package-lock.json | cut -d ' ' -f 1
-          test_patch="$RUNNER_TEMP/zeno-batch-test.patch"
-          printf '%s' 'ZGlmZiAtLWdpdCBhL3Rlc3QvY29uZm9ybWFuY2Uuc3BlYy50cyBiL3Rlc3QvY29uZm9ybWFuY2Uuc3BlYy50cwppbmRleCBjYTYwY2VkLi45YWJhYzJiIDEwMDY0NAotLS0gYS90ZXN0L2NvbmZvcm1hbmNlLnNwZWMudHMKKysrIGIvdGVzdC9jb25mb3JtYW5jZS5zcGVjLnRzCkBAIC0xOSw3ICsxOSw3IEBAIGltcG9ydCB7CiAKIC8vIEFzc2V0IGlkcyBhcmUgaW1wbGVtZW50ZWQgYnkgZ28temVub24sIHNvIHRoZSB6bm4gU0RLIG93bnMgdGhlbS4gVGhlCiAvLyBjb25mb3JtYW5jZSB2ZWN0b3JzIHN0aWxsIGNoZWNrIHRoYXQgaW1wbGVtZW50YXRpb24uCi1jb25zdCB7IGFzc2V0SWRGcm9tWnRzLCB6dHNGcm9tQXNzZXRJZCB9ID0gc2V0dGxlbWVudDsKK2NvbnN0IHsgYXNzZXRJZEZyb21adHMsIHp0c0Zyb21Bc3NldElkLCBkZWNvZGVCYXRjaENvbW1pdG1lbnQsIFNldHRsZW1lbnRCYXRjaENvbW1pdG1lbnRFcnJvciB9ID0gc2V0dGxlbWVudDsKIAogaW50ZXJmYWNlIFZlY3RvciB7CiAgICAgaWQ6IHN0cmluZzsKQEAgLTMzLDEzICszMyw2IEBAIGNvbnN0IHZlY3RvcnM6IFZlY3RvcltdID0gSlNPTi5wYXJzZShzb3VyY2UpLnZlY3RvcnM7CiBjb25zdCBieXRlcyA9IChoZXhTdHJpbmc6IHN0cmluZykgPT4gVWludDhBcnJheS5mcm9tKEJ1ZmZlci5mcm9tKGhleFN0cmluZywgImhleCIpKTsKIGNvbnN0IGhleCA9IChiOiBVaW50OEFycmF5KSA9PiBCdWZmZXIuZnJvbShiKS50b1N0cmluZygiaGV4Iik7CiAKLWNvbnN0IE5PX0NPTU1JVE1FTlRfUkVBREVSID0KLSAgICAibm8gVHlwZVNjcmlwdCBjbGllbnQgcmVhZHMgYSBCYXRjaENvbW1pdG1lbnQsIGFuZCBpdHMgZGVjb2RlciBiZWxvbmdzIGluIHpubi10eXBlc2NyaXB0LXNkayI7Ci1jb25zdCBTS0lQUEVEID0gbmV3IE1hcDxzdHJpbmcsIHN0cmluZz4oWwotICAgIFsiQ1YtQ09NTUlULTEiLCBOT19DT01NSVRNRU5UX1JFQURFUl0sCi0gICAgWyJDVi1DT01NSVQtMiIsIE5PX0NPTU1JVE1FTlRfUkVBREVSXSwKLV0pOwotCiAvLyBzZXR0bGVtZW50Lm91dGJveFByb29mUm9vdCBpcyB0aGUgU0RLJ3MgU1BFQyDCpzI3LjMgTWVya2xlUHJvb2YgZm9sZC4gVGhlCiAvLyBTREsgb3ducyBpdCBiZWNhdXNlIGdvLXplbm9uIHZlcmlmaWVzIHJlbGF5IHByb29mcyB3aXRoIGl0LgogY29uc3QgZm9sZHNUbyA9IChyb290OiBzdHJpbmcsIGVsZW1lbnQ6IFVpbnQ4QXJyYXksIHByb29mOiBVaW50OEFycmF5KTogYm9vbGVhbiA9PiB7CkBAIC02NCw2ICs1NywyMCBAQCBjb25zdCByZWplY3RzQWxsID0gKHY6IFZlY3RvciwgZGVjb2RlOiAoZGF0YTogVWludDhBcnJheSkgPT4gdW5rbm93bikgPT4gewogfTsKIAogY29uc3QgQ0hFQ0tTID0gbmV3IE1hcDxzdHJpbmcsICh2OiBWZWN0b3IpID0+IHZvaWQ+KFsKKyAgICBbIkJhdGNoQ29tbWl0bWVudCIsICh2KSA9PiB7CisgICAgICAgIGlmICh2LmV4cGVjdCA9PT0gImFjY2VwdCIpIHsKKyAgICAgICAgICAgIGNvbnN0IGRlY29kZWQgPSBkZWNvZGVCYXRjaENvbW1pdG1lbnQoYnl0ZXModi5lbmNvZGVkX2hleCkpOworICAgICAgICAgICAgZXhwZWN0KGRlY29kZWQuZG9tYWluSWQpLnRvLmVxdWFsKHYuZmllbGRzLmRvbWFpbl9pZCk7CisgICAgICAgICAgICBleHBlY3QoZGVjb2RlZC5iYXRjaElkKS50by5lcXVhbChCaWdJbnQodi5maWVsZHMuYmF0Y2hfaWQpKTsKKyAgICAgICAgICAgIGV4cGVjdChoZXgoZGVjb2RlZC5leGVjdXRvcklkLmdldEJ5dGVzKCkpKS50by5lcXVhbCh2LmZpZWxkcy5leGVjdXRvcl9pZF9oZXgpOworICAgICAgICAgICAgZXhwZWN0KGRlY29kZWQucHJvb2ZEYXRhKS50by5oYXZlLmxlbmd0aCgwKTsKKyAgICAgICAgICAgIGV4cGVjdCgoKSA9PiBkZWNvZGVCYXRjaENvbW1pdG1lbnQoYnl0ZXModi50cmFpbGluZ19ieXRlc19oZXgpKSkKKyAgICAgICAgICAgICAgICAudG8udGhyb3coU2V0dGxlbWVudEJhdGNoQ29tbWl0bWVudEVycm9yLCAidHJhaWxpbmcgYnl0ZXMiKTsKKyAgICAgICAgfSBlbHNlIGlmICh2LmV4cGVjdCA9PT0gInJlamVjdCIpIHsKKyAgICAgICAgICAgIGV4cGVjdCgoKSA9PiBkZWNvZGVCYXRjaENvbW1pdG1lbnQoYnl0ZXModi5lbmNvZGVkX2hleCkpKQorICAgICAgICAgICAgICAgIC50by50aHJvdyhTZXR0bGVtZW50QmF0Y2hDb21taXRtZW50RXJyb3IsICJwcm9vZiBkYXRhIG11c3QgYmUgZW1wdHkiKTsKKyAgICAgICAgfSBlbHNlIG5vQ2hlY2sodik7CisgICAgfV0sCiAgICAgWyJDb250cmFjdE1ldGFkYXRhIiwgKHYpID0+IHsKICAgICAgICAgaWYgKHYuZXhwZWN0ID09PSAiYWNjZXB0IikgewogICAgICAgICAgICAgY29uc3QgZGVjb2RlZCA9IGRlY29kZU1ldGFkYXRhKGJ5dGVzKHYuZW5jb2RlZF9oZXgpKTsKQEAgLTE1MywxOCArMTYwLDEzIEBAIGRlc2NyaWJlKCJzZXJpYWxpemF0aW9uLWNvbmZvcm1hbmNlLXYxIiwgKCkgPT4gewogICAgICAgICBleHBlY3QoY3JlYXRlSGFzaCgic2hhMjU2IikudXBkYXRlKHNvdXJjZSkuZGlnZXN0KCJoZXgiKSkudG8uZXF1YWwoU09VUkNFX1NIQTI1Nik7CiAgICAgfSk7CiAKLSAgICBpdCgic2tpcHMgZXhhY3RseSB0aGUgdmVjdG9ycyBubyBjaGVjayBoYW5kbGVzIiwgKCkgPT4geworICAgIGl0KCJoYW5kbGVzIGV2ZXJ5IHB1Ymxpc2hlZCB2ZWN0b3IiLCAoKSA9PiB7CiAgICAgICAgIGNvbnN0IHVuaGFuZGxlZCA9IHZlY3RvcnMuZmlsdGVyKCh2KSA9PiAhQ0hFQ0tTLmhhcyh2LnN0cnVjdHVyZSkpLm1hcCgodikgPT4gdi5pZCk7Ci0gICAgICAgIGV4cGVjdCh1bmhhbmRsZWQuc29ydCgpKS50by5kZWVwLmVxdWFsKFsuLi5TS0lQUEVELmtleXMoKV0uc29ydCgpKTsKKyAgICAgICAgZXhwZWN0KHVuaGFuZGxlZCkudG8uZGVlcC5lcXVhbChbXSk7CiAgICAgfSk7CiAKICAgICBmb3IgKGNvbnN0IHYgb2YgdmVjdG9ycykgewogICAgICAgICBjb25zdCB0aXRsZSA9IGAke3YuaWR9ICgke3Yuc3RydWN0dXJlfSwgJHt2LmV4cGVjdH0pYDsKLSAgICAgICAgY29uc3QgcmVhc29uID0gU0tJUFBFRC5nZXQodi5pZCk7Ci0gICAgICAgIGlmIChyZWFzb24pIHsKLSAgICAgICAgICAgIGl0LnNraXAoYCR7dGl0bGV9OiAke3JlYXNvbn1gKTsKLSAgICAgICAgICAgIGNvbnRpbnVlOwotICAgICAgICB9CiAgICAgICAgIGl0KHRpdGxlLCAoKSA9PiB7CiAgICAgICAgICAgICBjb25zdCBjaGVjayA9IENIRUNLUy5nZXQodi5zdHJ1Y3R1cmUpOwogICAgICAgICAgICAgaWYgKCFjaGVjaykgdGhyb3cgbmV3IEVycm9yKGBubyBjaGVjayBmb3Igc3RydWN0dXJlICR7di5zdHJ1Y3R1cmV9YCk7Cg==' | base64 --decode > "$test_patch"
-          git apply --check "$test_patch"
-          git apply "$test_patch"
+          printf 'f360dba30f1674baec6a8591adaf28631344a11bc4a0f0cf65d54bb721ecf911  package-lock.json\n' | sha256sum --check
+          printf 'ZENO_PUBLISHED_LOCK_SHA f360dba30f1674baec6a8591adaf28631344a11bc4a0f0cf65d54bb721ecf911\n'
           npm ci --no-audit --no-fund
           node --input-type=module - <<'JS'
           import assert from "node:assert/strict";
@@ -167,3 +159,4 @@ jobs:
           go test -p=2 -mod=readonly -count=1 -timeout=8m -v \
             -run '^TestPinnedGatewayClientLoopback$' ./internal/gateway
           git diff --exit-code
+          git -C "$ZENO_CLIENT_CHECKOUT" diff --exit-code
