@@ -1,0 +1,61 @@
+name: Zeno WASM runtime gas table qualification
+on:
+  push:
+    branches:
+      - ci/zeno-wasm-runtime-check
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: edgepillar/zeno-phase2-experiments
+          ref: 67e915b7726b784b88490e040a8ec4af4535c8ff
+          path: experiments
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: Zeno-L2/zeno-executor
+          ref: a14bf0e08dad8eabeb1a0e0add9bbaf1e2adac9f
+          path: executor-reference
+          persist-credentials: false
+      - name: Verify the pinned inputs and toolchain
+        shell: bash
+        run: |
+          test "$(git -C experiments rev-parse HEAD)" = 67e915b7726b784b88490e040a8ec4af4535c8ff
+          test "$(git -C executor-reference rev-parse HEAD)" = a14bf0e08dad8eabeb1a0e0add9bbaf1e2adac9f
+          test "$(uname -m)" = aarch64
+          gas_table="$GITHUB_WORKSPACE/executor-reference/plugins/wasm/internal/module/wasm-gas-table-v1.json"
+          printf '1a1cab016d17033fddea289e0e56ba8d382a61f6bf8d65f6b939012b905cbe02  %s\n' "$gas_table" | sha256sum --check --status
+          printf 'GAS_TABLE_FOR_TEST=%s\n' "$gas_table" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/zeno-runtime-target" >> "$GITHUB_ENV"
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup run 1.99.1 rustc --version
+      - name: Check the missing configuration diagnostic
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/zeno-runtime-unset-gas-table.log"
+          if env -u ZENO_EXECUTOR_GAS_TABLE cargo +1.99.1 check \
+            --manifest-path experiments/research/proving/sp1-wasm/Cargo.toml \
+            --locked -p zeno-phase1-wasm >"$output" 2>&1; then
+            printf '%s\n' 'Expected a build-script error without the gas-table environment variable'
+            exit 1
+          fi
+          if ! grep -F 'set ZENO_EXECUTOR_GAS_TABLE to the path of zeno-executor/plugins/wasm/internal/module/wasm-gas-table-v1.json' "$output"; then
+            tail -80 "$output"
+            exit 1
+          fi
+          printf '%s\n' 'ZENO_RUNTIME_GAS_TABLE_DIAGNOSTIC verified'
+      - name: Run the full host package test with the pinned table
+        shell: bash
+        run: |
+          ZENO_EXECUTOR_GAS_TABLE="$GAS_TABLE_FOR_TEST" cargo +1.99.1 test \
+            --manifest-path experiments/research/proving/sp1-wasm/Cargo.toml \
+            --locked -p zeno-phase1-wasm
+          printf '%s\n' 'ZENO_RUNTIME_HOST_PACKAGE_TEST exit=0'
