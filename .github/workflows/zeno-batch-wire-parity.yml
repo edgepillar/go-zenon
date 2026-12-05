@@ -1,0 +1,170 @@
+name: BatchCommitment Go and TypeScript wire bounds
+on:
+  push:
+    branches:
+      - ci/zeno-batch-wire-parity
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: Zeno-L2/zeno-executor
+          ref: a14bf0e08dad8eabeb1a0e0add9bbaf1e2adac9f
+          path: checkout/zeno/executor
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: zenon-network/go-zenon
+          ref: 2835c436b197fece5c76adf4ba8dc1decca2e3ea
+          path: checkout/zenon-network/go-zenon
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: edgepillar/znn-typescript-sdk
+          ref: 63a449cb7f13c6fbcdc82d20ba12b7c688247c1b
+          path: sdk
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Generate positive examples with the pinned Go encoder
+        shell: bash
+        working-directory: checkout/zeno/executor
+        run: |
+          test "$(git rev-parse HEAD)" = a14bf0e08dad8eabeb1a0e0add9bbaf1e2adac9f
+          test "$(git -C ../../zenon-network/go-zenon rev-parse HEAD)" = 2835c436b197fece5c76adf4ba8dc1decca2e3ea
+          driver=internal/codec/sdk_batch_commitment_bounds_test.go
+          test ! -e "$driver" && test ! -L "$driver"
+          trap 'rm -f -- "$driver"' EXIT
+          cat > "$driver" <<'GO'
+          package codec
+
+          import (
+              "encoding/hex"
+              "encoding/json"
+              "math/big"
+              "os"
+              "strconv"
+              "testing"
+          )
+
+          func TestSDKBatchCommitmentBounds(t *testing.T) {
+              empty := sampleCommitment()
+              empty.AssetFlowSummary = nil
+              wide := sampleCommitment()
+              wide.BatchID = ^uint64(0)
+              wide.FirstInputSeq = 1 << 63
+              wide.LastInputSeq = 1<<63 + 1
+              wide.SubmittedAtHeight = ^uint64(0)
+              for i := range wide.AssetFlowSummary[0].DepositCredit {
+                  wide.AssetFlowSummary[0].DepositCredit[i] = 0xff
+              }
+              wide.AssetFlowSummary[0].WithdrawalDebit = U256{0: 1, 31: 1}
+              full := sampleCommitment()
+              full.AssetFlowSummary = nil
+              for i := 1; i <= MaxAssetsPerBatch; i++ {
+                  full.AssetFlowSummary = append(full.AssetFlowSummary, AssetFlowEntry{
+                      Asset: AssetID{31: byte(i)},
+                      DepositCredit: U256{31: byte(i)},
+                      WithdrawalDebit: U256{31: byte(2 * i)},
+                  })
+              }
+              type flow struct {
+                  AssetID string `json:"assetId"`
+                  Credit string `json:"depositCredit"`
+                  Debit string `json:"withdrawalDebit"`
+              }
+              cases := []struct {
+                  name string
+                  value BatchCommitment
+              }{{"empty-asset-summary", empty}, {"wide-integers", wide}, {"maximum-assets", full}}
+              examples := make([]map[string]any, 0, len(cases))
+              for _, item := range cases {
+                  c := item.value
+                  encoded, err := c.Encode()
+                  if err != nil {
+                      t.Fatal(err)
+                  }
+                  got, err := DecodeBatchCommitment(encoded)
+                  if err != nil || len(got.AssetFlowSummary) != len(c.AssetFlowSummary) {
+                      t.Fatalf("%s Go round trip failed: %v", item.name, err)
+                  }
+                  amounts := make([]flow, 0, len(c.AssetFlowSummary))
+                  for _, entry := range c.AssetFlowSummary {
+                      amounts = append(amounts, flow{
+                          AssetID: hex.EncodeToString(entry.Asset[:]),
+                          Credit: new(big.Int).SetBytes(entry.DepositCredit[:]).String(),
+                          Debit: new(big.Int).SetBytes(entry.WithdrawalDebit[:]).String(),
+                      })
+                  }
+                  examples = append(examples, map[string]any{
+                      "name": item.name,
+                      "encodedHex": hex.EncodeToString(encoded),
+                      "domainId": c.DomainID,
+                      "batchId": strconv.FormatUint(c.BatchID, 10),
+                      "firstInputSeq": strconv.FormatUint(c.FirstInputSeq, 10),
+                      "lastInputSeq": strconv.FormatUint(c.LastInputSeq, 10),
+                      "submittedAtHeight": strconv.FormatUint(c.SubmittedAtHeight, 10),
+                      "assetFlowSummary": amounts,
+                  })
+              }
+              bytes, err := json.Marshal(examples)
+              if err != nil {
+                  t.Fatal(err)
+              }
+              if err := os.WriteFile(os.Getenv("BATCH_VECTORS"), bytes, 0600); err != nil {
+                  t.Fatal(err)
+              }
+          }
+          GO
+          gofmt -w "$driver"
+          export BATCH_VECTORS="$RUNNER_TEMP/zeno-batch-boundaries.json"
+          go test -mod=readonly -p=2 -count=1 -v -run '^TestSDKBatchCommitmentBounds$' ./internal/codec
+          test "$(wc -c < "$BATCH_VECTORS")" -le 12000
+          printf 'BATCH_VECTORS=%s\n' "$BATCH_VECTORS" >> "$GITHUB_ENV"
+          printf 'ZENO_BATCH_POSITIVE_FIXTURE_SHA '
+          sha256sum "$BATCH_VECTORS" | cut -d ' ' -f 1
+      - name: Decode the same positive examples in TypeScript
+        working-directory: sdk
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 63a449cb7f13c6fbcdc82d20ba12b7c688247c1b
+          npm ci --no-audit --no-fund
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict";
+          import { Buffer } from "node:buffer";
+          import { readFileSync } from "node:fs";
+          import { settlement } from "./dist/index.js";
+
+          const cases = JSON.parse(readFileSync(process.env.BATCH_VECTORS, "utf8"));
+          assert.deepEqual(cases.map((item) => item.name), ["empty-asset-summary", "wide-integers", "maximum-assets"]);
+          for (const item of cases) {
+            const input = Buffer.from(item.encodedHex, "hex");
+            const value = settlement.decodeBatchCommitment(input);
+            assert.equal(value.domainId, item.domainId);
+            for (const field of ["batchId", "firstInputSeq", "lastInputSeq", "submittedAtHeight"]) {
+              assert.equal(value[field], BigInt(item[field]), field);
+            }
+            assert.deepEqual(value.assetFlowSummary.map((flow) => ({
+              assetId: flow.assetId.toString(),
+              depositCredit: flow.depositCredit.toString(),
+              withdrawalDebit: flow.withdrawalDebit.toString(),
+            })), item.assetFlowSummary);
+            assert.equal(value.proofData.length, 0);
+            console.log("ZENO_BATCH_POSITIVE_MATCH " + JSON.stringify({
+              name: item.name, assetCount: value.assetFlowSummary.length, wireBytes: input.length,
+            }));
+          }
+          JS
