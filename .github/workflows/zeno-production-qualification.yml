@@ -1,0 +1,114 @@
+name: Zeno client, Console and Rust SDK qualification
+on:
+  push:
+    branches:
+      - ci/production-qualification
+permissions:
+  contents: read
+jobs:
+  gateway:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24, 26]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: edgepillar/zeno-client-ts
+          ref: 1008b29b76407de1059ec315bd936f91c604be27
+          persist-credentials: false
+      - name: Verify candidate source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
+          git rev-parse HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      # npm ci runs the prepare scripts, which build znn-typescript-sdk
+      # and this package's dist/.
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  console:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: edgepillar/zeno-console
+          ref: 5054e5c6e7508b03574fc09870af46fc383a2e22
+          persist-credentials: false
+      - name: Verify candidate source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 5054e5c6e7508b03574fc09870af46fc383a2e22
+          git rev-parse HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # npm ci runs the prepare scripts, which build znn-typescript-sdk
+      # and zeno-client from their pinned commits.
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      # Typechecks with vue-tsc, then runs vite build.
+      - run: npm run build
+
+  rust:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: edgepillar/zeno-contract-sdk-rs
+          ref: 3a28ff61a2c25a37c08a327a2aedfab47e4101d0
+          persist-credentials: false
+      - name: Verify candidate source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 3a28ff61a2c25a37c08a327a2aedfab47e4101d0
+          git rev-parse HEAD
+      - name: rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --target wasm32v1-none --component rust-src,clippy,rustfmt
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: host tests
+        run: cargo test --locked --workspace --exclude counter --exclude vault
+      # With checksums pinned, cargo zeno downloads the pinned zeno-exec
+      # release into the cache; the later steps run that binary.
+      - name: artifacts are reproducible
+        run: cargo zeno build --check
+      - name: pinned zeno-exec
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/cargo-zeno/zeno-exec.pin)
+          echo "ZENO_EXEC=$HOME/.cache/zeno/zeno-exec/$version/zeno-exec" >> "$GITHUB_ENV"
+      - name: contract tests
+        run: cargo zeno test
+      - name: layout and session tests
+        run: |
+          WS=$(pwd -P)
+          ZENO_REQUIRE_WASM_TESTS=1 ZENO_SESSION_DIR="$WS/target/zeno" \
+          ZENO_LAYOUT_WASM="$WS/target/zeno/counter.wasm $WS/target/zeno/counter-v2.wasm $WS/target/zeno/vault-shape.wasm $WS/target/zeno/vault.wasm $WS/target/zeno/vault-testhook.wasm" \
+            cargo test --locked -p zeno-contract --test layout --test session
+          ZENO_REQUIRE_WASM_TESTS=1 \
+            cargo test --locked -p cargo-zeno --test check_mode --test guide_snippets
+      - name: scaffold
+        run: |
+          WS=$(pwd -P)
+          cargo build --locked -p cargo-zeno
+          cd "$(mktemp -d)"
+          export PATH="$WS/target/debug:$PATH"
+          cargo zeno new demo --sdk-path "$WS"
+          cd demo
+          cargo zeno test
