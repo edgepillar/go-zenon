@@ -65,8 +65,11 @@ jobs:
         shell: bash
         working-directory: checkout/zeno/executor
         run: |
-          scratch="$(mktemp -d "$RUNNER_TEMP/zeno-gateway.XXXXXX")"
-          cat >"$scratch/gateway_client_loopback_test.go" <<'GO'
+          driver="internal/gateway/gateway_client_loopback_test.go"
+          test ! -e "$driver"
+          test ! -L "$driver"
+          trap 'rm -f -- "$driver"' EXIT
+          cat >"$driver" <<'GO'
           package gateway
 
           import (
@@ -109,21 +112,8 @@ jobs:
               }
           }
           GO
-          gofmt -w "$scratch/gateway_client_loopback_test.go"
-          python3 - "$scratch" <<'PY'
-          import json
-          import pathlib
-          import sys
-
-          scratch = pathlib.Path(sys.argv[1])
-          filename = "gateway_client_loopback_test.go"
-          virtual = pathlib.Path.cwd() / "internal" / "gateway" / filename
-          if virtual.exists():
-              raise SystemExit("The overlay must add a test only")
-          overlay = {"Replace": {str(virtual): str(scratch / filename)}}
-          (scratch / "overlay.json").write_text(json.dumps(overlay), encoding="utf-8")
-          PY
+          gofmt -w "$driver"
           export ZENO_CLIENT_CHECKOUT="$GITHUB_WORKSPACE/client"
-          go test -p=2 -mod=readonly -count=1 -timeout=8m -overlay "$scratch/overlay.json" -v \
+          go test -p=2 -mod=readonly -count=1 -timeout=8m -v \
             -run '^TestPinnedGatewayClientLoopback$' ./internal/gateway
           git diff --exit-code
