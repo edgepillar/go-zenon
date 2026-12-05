@@ -1,4 +1,4 @@
-name: Zeno Gateway client loopback qualification
+name: Zeno Gateway loopback with current candidates
 on:
   push:
     branches:
@@ -17,6 +17,7 @@ jobs:
       CGO_ENABLED: '1'
       GOTOOLCHAIN: local
       GOWORK: 'off'
+      SDK_REVISION: 241a69b5cff20412d8cdc122dc5324467584f2d8
     steps:
       - name: Check out the TypeScript client
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -29,14 +30,15 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: edgepillar/zeno-executor
-          ref: e1b140ee66cb81589e0dc17758c6c5fb278ca47f
+          ref: 571697d9c822b1ab14378bcd1bebaf475d06dbcf
           path: checkout/zeno/executor
           persist-credentials: false
-      - name: Check out the Executor dependency
+      - name: Check out the Trie candidate
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          repository: digitalSloth/go-zenon
-          ref: 2835c436b197fece5c76adf4ba8dc1decca2e3ea
+          repository: edgepillar/go-zenon
+          ref: 5d802242d5272c1138bdf4db6fb31e82b7d371ce
+          fetch-depth: 12
           path: checkout/zenon-network/go-zenon
           persist-credentials: false
       - name: Set up Node
@@ -48,19 +50,56 @@ jobs:
         with:
           go-version: '1.23.12'
           cache: false
+      - name: Materialize the exact combined Trie and Settlement tree
+        working-directory: checkout/zenon-network/go-zenon
+        shell: bash
+        run: |
+          settlement=2801f2723fa7f0f6eaf00c2a35010a540108d04e
+          trie=5d802242d5272c1138bdf4db6fb31e82b7d371ce
+          expected_tree=9b871bcf9fae3e7d1fd2b3031e99f409b99a9092
+          test "$(git rev-parse HEAD)" = "$trie"
+          git fetch --no-tags --depth=12 origin "$settlement"
+          test "$(git rev-parse FETCH_HEAD)" = "$settlement"
+          test "$(git merge-base "$trie" "$settlement")" = a818308382ca23e280bc14e9481889bb13ceb604
+          test "$(git merge-tree --write-tree "$trie" "$settlement")" = "$expected_tree"
+          test "$(git merge-tree --write-tree "$settlement" "$trie")" = "$expected_tree"
+          git read-tree --reset -u "$expected_tree"
+          test "$(git write-tree)" = "$expected_tree"
+          git diff --cached --check
+          git diff --exit-code
+          printf 'ZENO_COMBINED_NODE_TREE %s\n' "$expected_tree"
       - name: Verify revisions and prepare the client
         shell: bash
         run: |
           test "$(git -C client rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
-          test "$(git -C checkout/zeno/executor rev-parse HEAD)" = e1b140ee66cb81589e0dc17758c6c5fb278ca47f
-          test "$(git -C checkout/zenon-network/go-zenon rev-parse HEAD)" = 2835c436b197fece5c76adf4ba8dc1decca2e3ea
+          test "$(git -C checkout/zeno/executor rev-parse HEAD)" = 571697d9c822b1ab14378bcd1bebaf475d06dbcf
+          test "$(git -C checkout/zenon-network/go-zenon write-tree)" = 9b871bcf9fae3e7d1fd2b3031e99f409b99a9092
           printf 'ZENO_CLIENT_SHA %s\n' "$(git -C client rev-parse HEAD)"
           printf 'ZENO_EXECUTOR_SHA %s\n' "$(git -C checkout/zeno/executor rev-parse HEAD)"
-          printf 'ZENO_DEPENDENCY_SHA %s\n' "$(git -C checkout/zenon-network/go-zenon rev-parse HEAD)"
           node --version
           go version
           cd client
-          npm ci
+          npm pkg set "devDependencies.znn-typescript-sdk=github:edgepillar/znn-typescript-sdk#$SDK_REVISION"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict";
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+          import { fileURLToPath } from "node:url";
+
+          const packagePath = "node_modules/znn-typescript-sdk";
+          for (const file of ["package-lock.json", "node_modules/.package-lock.json"]) {
+            const lock = JSON.parse(readFileSync(file, "utf8"));
+            const url = new URL(lock.packages[packagePath].resolved);
+            assert.equal(url.hostname, "github.com");
+            assert.equal(url.pathname, "/edgepillar/znn-typescript-sdk.git");
+            assert.equal(url.hash, "#" + process.env.SDK_REVISION);
+          }
+          assert.ok(fileURLToPath(import.meta.resolve("znn-typescript-sdk")).endsWith("/" + packagePath + "/dist/index.js"));
+          const sha = createHash("sha256").update(readFileSync(packagePath + "/dist/state/smt.js")).digest("hex");
+          console.log("ZENO_SDK_SOURCE " + JSON.stringify({ ref: process.env.SDK_REVISION, smtSha256: sha }));
+          JS
       - name: Run the full client suite with the live loopback Gateway
         shell: bash
         working-directory: checkout/zeno/executor
