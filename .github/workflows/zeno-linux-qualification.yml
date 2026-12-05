@@ -1,4 +1,4 @@
-name: Zeno pre-merge guard coverage
+name: Combined Zeno Go compatibility
 on:
   push:
     branches:
@@ -9,21 +9,15 @@ jobs:
   go:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: Settlement
-            repository: edgepillar/go-zenon
-            ref: 2801f2723fa7f0f6eaf00c2a35010a540108d04e
-            package: ./vm/embedded/implementation
-            filter: '^TestRegisterWithdrawal_(RegistersAndEnqueues|ContractCap|RefundCapIsDepositCredit|RefundAndContractTotalsAreSeparate|TotalsArePerBatchAndAsset|ConservationViolation)$'
-          - label: Executor
-            repository: edgepillar/zeno-executor
-            ref: 571697d9c822b1ab14378bcd1bebaf475d06dbcf
-            package: ./plugins/wasm/internal/engine
-            filter: '^TestRunResultBlobIsWholeRange$'
+          - label: Combined node
+            directory: checkout/zenon-network/go-zenon
+          - label: Executor with combined node
+            directory: checkout/zeno/executor
     env:
       CGO_ENABLED: '1'
       GOTOOLCHAIN: local
@@ -31,134 +25,76 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          repository: ${{ matrix.repository }}
-          ref: ${{ matrix.ref }}
-          path: checkout/zeno/candidate
-          persist-credentials: false
-      - if: matrix.label == 'Executor'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          repository: digitalSloth/go-zenon
-          ref: 2835c436b197fece5c76adf4ba8dc1decca2e3ea
+          repository: edgepillar/go-zenon
+          ref: e4ae775741ff99bb4e3f72a1427fcb9b9e2f8f1a
+          fetch-depth: 8
           path: checkout/zenon-network/go-zenon
           persist-credentials: false
+      - if: matrix.label == 'Executor with combined node'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: edgepillar/zeno-executor
+          ref: 571697d9c822b1ab14378bcd1bebaf475d06dbcf
+          path: checkout/zeno/executor
+          persist-credentials: false
+      - name: Verify the two PRs and the combined tree
+        working-directory: checkout/zenon-network/go-zenon
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = e4ae775741ff99bb4e3f72a1427fcb9b9e2f8f1a
+          git fetch --no-tags --depth=8 origin 2801f2723fa7f0f6eaf00c2a35010a540108d04e
+          test "$(git rev-parse FETCH_HEAD)" = 2801f2723fa7f0f6eaf00c2a35010a540108d04e
+          test "$(git merge-base HEAD FETCH_HEAD)" = a818308382ca23e280bc14e9481889bb13ceb604
+          tree="$(git merge-tree --write-tree HEAD FETCH_HEAD)"
+          test "$tree" = 404d2caac541141b6a9796fd8e6bf7ecfd03be45
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          git diff --cached --check
+          git diff --exit-code
+          printf 'ZENO_COMBINED_TREE %s\n' "$tree"
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
         with:
           go-version: '1.23.12'
           cache: false
-      - name: Measure the existing Go tests
-        working-directory: checkout/zeno/candidate
+      - name: Check Executor build and imports against the combined dependency
+        if: matrix.label == 'Executor with combined node'
+        working-directory: checkout/zeno/executor
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 571697d9c822b1ab14378bcd1bebaf475d06dbcf
+          printf 'ZENO_EXECUTOR %s\n' "$(git rev-parse HEAD)"
+          go build -p=2 ./...
+          go vet -p=2 ./...
+          bash scripts/check-trie-imports.sh
+      - name: Run the complete suite for this source tree
+        working-directory: ${{ matrix.directory }}
         shell: bash
         env:
           TARGET: ${{ matrix.label }}
-          EXPECTED_HEAD: ${{ matrix.ref }}
-          PACKAGE: ${{ matrix.package }}
-          FILTER: ${{ matrix.filter }}
         run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          printf 'ZENO_CANDIDATE %s\n' "$(git rev-parse HEAD)"
-          test "$(go version)" = "go version go1.23.12 linux/amd64"
-          if [ "$TARGET" = Executor ]; then
-            test "$(git -C ../../zenon-network/go-zenon rev-parse HEAD)" = 2835c436b197fece5c76adf4ba8dc1decca2e3ea
-          fi
-          go test -p=2 -mod=readonly -count=1 -covermode=count -coverprofile="$RUNNER_TEMP/guards.cover" -run "$FILTER" -json "$PACKAGE" > "$RUNNER_TEMP/guard-tests.jsonl"
-          python3 - "$PWD" "$RUNNER_TEMP/guards.cover" "$RUNNER_TEMP/guard-tests.jsonl" <<'PY'
+          test "$(go version)" = 'go version go1.23.12 linux/amd64'
+          python3 - <<'PY'
           import json
           import os
-          from pathlib import Path
-          import re
-          import sys
+          import subprocess
 
-          target = os.environ["TARGET"]
-          selectors = {
-              "Settlement": (
-                  "vm/embedded/implementation/settlement.go",
-                  {
-                      "out_of_range_rejection": "return constants.ErrSettlementWithdrawalInputRange",
-                      "declared_debit_cap": "return flow.WithdrawalDebit, nil",
-                      "withdrawal_cap_rejection": "return constants.ErrSettlementWithdrawalCapExceeded",
-                  },
-              ),
-              "Executor": (
-                  "plugins/wasm/internal/engine/engine.go",
-                  {
-                      "result_limit_rejection": "out.Kind = ResultTooLarge",
-                      "result_copy": "out.ResultBlob = append([]byte(nil), view...)",
-                  },
-              ),
-          }
-          filename, selected = selectors[target]
-          root = Path(sys.argv[1])
-          profile = Path(sys.argv[2])
-          events = Path(sys.argv[3])
-          lines = (root / filename).read_text().splitlines()
-          entries = []
-          for record in profile.read_text().splitlines()[1:]:
-              location, _, count = record.rsplit(" ", 2)
-              path, positions = location.rsplit(":", 1)
-              if not path.endswith("/" + filename):
-                  continue
-              match = re.fullmatch(r"(\d+)\.(\d+),(\d+)\.(\d+)", positions)
-              if match is None:
-                  raise ValueError(positions)
-              start_line, start_col, end_line, end_col = map(int, match.groups())
-              entries.append(((start_line, start_col), (end_line, end_col), int(count)))
-
-          markers = {}
-          for name, marker in selected.items():
-              matches = [(index, line.index(marker) + 1) for index, line in enumerate(lines, 1) if line.lstrip().startswith(marker)]
-              if len(matches) != 1:
-                  raise ValueError("Expected a unique marker for " + name)
-              at = matches[0]
-              values = [count for first, last, count in entries if first <= at < last]
-              if len(values) != 1:
-                  raise ValueError("Expected one counter for " + name)
-              markers[name] = {"line": at[0], "executions": values[0]}
-
-          states = {"pass":0, "fail":0, "skip":0}
-          for line in events.read_text().splitlines():
-              row = json.loads(line)
-              if row.get("Test") and row["Action"] in states:
-                  states[row["Action"]] += 1
-          if states["fail"] or not states["pass"]:
-              raise ValueError("Expected a passing test selection")
-          print("ZENO_GUARD_COVERAGE " + json.dumps({"target":target, "tests":states, "markers":markers}, sort_keys=True))
+          args = ["go", "test", "-p=2", "-parallel=2", "-mod=readonly", "-modcacherw", "-count=1", "-timeout=25m", "-json", "./..."]
+          print(" ".join(args), flush=True)
+          counts = {scope: dict.fromkeys(("pass", "fail", "skip"), 0) for scope in ("tests", "packages")}
+          with subprocess.Popen(args, stdout=subprocess.PIPE, text=True, errors="replace") as process:
+              for line in process.stdout:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+                  action = event.get("Action")
+                  if action not in counts["tests"]:
+                      continue
+                  scope = "tests" if event.get("Test") else "packages"
+                  counts[scope][action] += 1
+                  if action == "fail":
+                      print("ZENO_COMBINED_FAILURE " + json.dumps({"package": event.get("Package"), "test": event.get("Test")}), flush=True)
+              exit_code = process.wait()
+          print("ZENO_COMBINED_RESULT " + json.dumps({"target": os.environ["TARGET"], "exit": exit_code, **counts}, sort_keys=True), flush=True)
+          raise SystemExit(exit_code or int(not counts["packages"]["pass"]))
           PY
-  sdk:
-    name: TypeScript SDK
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: edgepillar/znn-typescript-sdk
-          ref: 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24.22.3'
-      - name: Measure the existing SMT tests
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
-          printf 'ZENO_CANDIDATE %s\n' "$(git rev-parse HEAD)"
-          npm ci --no-audit --no-fund
-          ./node_modules/.bin/c8 --reporter=json --reports-dir "$RUNNER_TEMP/smt-coverage" ./node_modules/.bin/mocha -r tsx test/state/smt.spec.ts
-          node --input-type=module - <<'JS'
-          import assert from "node:assert/strict"
-          import { readFileSync } from "node:fs"
-
-          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/smt-coverage/coverage-final.json", "utf8"))
-          const matches = Object.values(report).filter(file => file.path.endsWith("/src/state/smt.ts"))
-          assert.equal(matches.length, 1)
-          const source = readFileSync("src/state/smt.ts", "utf8").split("\n")
-          const loc = source.map((text, index) => ({text, line:index + 1})).filter(row => row.text.includes('throw new SmtProofError("zero sibling stored")'))
-          assert.equal(loc.length, 1)
-          const file = matches[0]
-          const id = Object.keys(file.statementMap).filter(key => file.statementMap[key].start.line === loc[0].line)
-          assert.equal(id.length, 1)
-          console.log("ZENO_GUARD_COVERAGE " + JSON.stringify({
-            target: "TypeScript SDK",
-            markers: {zero_sibling_rejection: {line:loc[0].line, executions:file.s[id[0]]}},
-          }))
-          JS
