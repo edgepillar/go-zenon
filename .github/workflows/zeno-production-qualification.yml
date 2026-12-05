@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: edgepillar/znn-typescript-sdk
-          ref: 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
+          ref: 241a69b5cff20412d8cdc122dc5324467584f2d8
           path: sdk
           persist-credentials: false
       - name: Check out zeno-client-ts
@@ -38,7 +38,7 @@ jobs:
       - name: Confirm candidate source revisions
         shell: bash
         run: |
-          test "$(git -C sdk rev-parse HEAD)" = 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
+          test "$(git -C sdk rev-parse HEAD)" = 241a69b5cff20412d8cdc122dc5324467584f2d8
           test "$(git -C client rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
           test "$(git -C console rev-parse HEAD)" = 5054e5c6e7508b03574fc09870af46fc383a2e22
           printf 'ZENO_PACKAGE_PINS %s %s %s\n' "$(git -C sdk rev-parse HEAD)" "$(git -C client rev-parse HEAD)" "$(git -C console rev-parse HEAD)"
@@ -70,7 +70,7 @@ jobs:
         shell: bash
         working-directory: console
         run: |
-          npm pkg set "dependencies.znn-typescript-sdk=github:edgepillar/znn-typescript-sdk#97b397a2b0a3a0156d84cd15a160a47a3b31bc70" "dependencies.zeno-client=github:edgepillar/zeno-client-ts#1008b29b76407de1059ec315bd936f91c604be27"
+          npm pkg set "dependencies.znn-typescript-sdk=github:edgepillar/znn-typescript-sdk#241a69b5cff20412d8cdc122dc5324467584f2d8" "dependencies.zeno-client=github:edgepillar/zeno-client-ts#1008b29b76407de1059ec315bd936f91c604be27"
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --no-audit --no-fund
           node --input-type=module - <<'JS'
@@ -83,7 +83,7 @@ jobs:
           const lock = JSON.parse(readFileSync("package-lock.json", "utf8")).packages
           const installed = JSON.parse(readFileSync("node_modules/.package-lock.json", "utf8")).packages
           const entries = [
-            { pkg:"znn-typescript-sdk", repo:"znn-typescript-sdk", ref:"97b397a2b0a3a0156d84cd15a160a47a3b31bc70", archive:process.env.SDK_ARCHIVE, files:["dist/index.js","dist/state/smt.js"] },
+            { pkg:"znn-typescript-sdk", repo:"znn-typescript-sdk", ref:"241a69b5cff20412d8cdc122dc5324467584f2d8", archive:process.env.SDK_ARCHIVE, files:["dist/index.js","dist/state/smt.js"] },
             { pkg:"zeno-client", repo:"zeno-client-ts", ref:"1008b29b76407de1059ec315bd936f91c604be27", archive:process.env.CLIENT_ARCHIVE, files:["dist/index.js","dist/gateway/client.js","dist/gateway/verify.js"] },
           ]
           function verifyRef(resolved, entry) {
