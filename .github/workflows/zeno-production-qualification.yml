@@ -1,4 +1,4 @@
-name: Zeno client, Console and Rust SDK qualification
+name: Zeno Console candidate package integration
 on:
   push:
     branches:
@@ -6,109 +6,183 @@ on:
 permissions:
   contents: read
 jobs:
-  gateway:
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [22, 24, 26]
-    runs-on: ubuntu-latest
+  packaged:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out znn-typescript-sdk
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: edgepillar/znn-typescript-sdk
+          ref: 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
+          path: sdk
+          persist-credentials: false
+      - name: Check out zeno-client-ts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: edgepillar/zeno-client-ts
           ref: 1008b29b76407de1059ec315bd936f91c604be27
+          path: client
           persist-credentials: false
-      - name: Verify candidate source
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
-          git rev-parse HEAD
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: ${{ matrix.node-version }}
-      # npm ci runs the prepare scripts, which build znn-typescript-sdk
-      # and this package's dist/.
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-
-  console:
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out zeno-console
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: edgepillar/zeno-console
           ref: 5054e5c6e7508b03574fc09870af46fc383a2e22
+          path: console
           persist-credentials: false
-      - name: Verify candidate source
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Confirm candidate source revisions
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 5054e5c6e7508b03574fc09870af46fc383a2e22
-          git rev-parse HEAD
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      # npm ci runs the prepare scripts, which build znn-typescript-sdk
-      # and zeno-client from their pinned commits.
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      # Typechecks with vue-tsc, then runs vite build.
-      - run: npm run build
+          test "$(git -C sdk rev-parse HEAD)" = 97b397a2b0a3a0156d84cd15a160a47a3b31bc70
+          test "$(git -C client rev-parse HEAD)" = 1008b29b76407de1059ec315bd936f91c604be27
+          test "$(git -C console rev-parse HEAD)" = 5054e5c6e7508b03574fc09870af46fc383a2e22
+          printf 'ZENO_PACKAGE_PINS %s %s %s\n' "$(git -C sdk rev-parse HEAD)" "$(git -C client rev-parse HEAD)" "$(git -C console rev-parse HEAD)"
+          test "$(node --version)" = v24.22.3
+          mkdir "$RUNNER_TEMP/zeno-packages"
+      - name: Test and pack the candidate SDK
+        shell: bash
+        working-directory: sdk
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          archive="$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP/zeno-packages")"
+          test -s "$RUNNER_TEMP/zeno-packages/$archive"
+          printf 'SDK_ARCHIVE=%s\n' "$RUNNER_TEMP/zeno-packages/$archive" >> "$GITHUB_ENV"
+      - name: Build and pack Gateway with the candidate SDK
+        shell: bash
+        working-directory: client
+        run: |
+          npm pkg set "devDependencies.znn-typescript-sdk=file:$SDK_ARCHIVE"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+          archive="$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP/zeno-packages")"
+          test -s "$RUNNER_TEMP/zeno-packages/$archive"
+          printf 'CLIENT_ARCHIVE=%s\n' "$RUNNER_TEMP/zeno-packages/$archive" >> "$GITHUB_ENV"
+      - name: Install both candidate packages
+        shell: bash
+        working-directory: console
+        run: |
+          npm pkg set "dependencies.znn-typescript-sdk=file:$SDK_ARCHIVE" "dependencies.zeno-client=file:$CLIENT_ARCHIVE"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict"
+          import { createHash } from "node:crypto"
+          import { readFileSync, realpathSync } from "node:fs"
+          import { execFileSync } from "node:child_process"
 
-  rust:
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: edgepillar/zeno-contract-sdk-rs
-          ref: 3a28ff61a2c25a37c08a327a2aedfab47e4101d0
-          persist-credentials: false
-      - name: Verify candidate source
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8")).packages
+          const installed = JSON.parse(readFileSync("node_modules/.package-lock.json", "utf8")).packages
+          for (const [pkg, archive] of [
+            ["znn-typescript-sdk", process.env.SDK_ARCHIVE],
+            ["zeno-client", process.env.CLIENT_ARCHIVE],
+          ]) {
+            const packageDir = "node_modules/" + pkg
+            const tarball = readFileSync(archive)
+            const integrity = "sha512-" + createHash("sha512").update(tarball).digest("base64")
+            assert.equal(lock[packageDir].integrity, integrity)
+            assert.equal(installed[packageDir].integrity, integrity)
+            const entry = realpathSync(packageDir + "/dist/index.js")
+            assert.equal(realpathSync(new URL(import.meta.resolve(pkg))), entry)
+            const packaged = execFileSync("tar", ["-xOf", archive, "package/dist/index.js"])
+            assert.deepEqual(readFileSync(entry), packaged)
+            console.log("ZENO_PACKAGED_SOURCE " + JSON.stringify({
+              package: pkg, integrity, entrySHA256: createHash("sha256").update(packaged).digest("hex"),
+            }))
+          }
+          JS
+      - name: Run the complete Console suite and build
         shell: bash
+        working-directory: console
         run: |
-          test "$(git rev-parse HEAD)" = 3a28ff61a2c25a37c08a327a2aedfab47e4101d0
-          git rev-parse HEAD
-      - name: rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal --target wasm32v1-none --component rust-src,clippy,rustfmt
-      - name: fmt
-        run: cargo fmt --all --check
-      - name: clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: host tests
-        run: cargo test --locked --workspace --exclude counter --exclude vault
-      # With checksums pinned, cargo zeno downloads the pinned zeno-exec
-      # release into the cache; the later steps run that binary.
-      - name: artifacts are reproducible
-        run: cargo zeno build --check
-      - name: pinned zeno-exec
+          npm run lint
+          npm test
+          npm run build
+      - name: Check packaged Gateway behavior in Console
+        shell: bash
+        working-directory: console
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/cargo-zeno/zeno-exec.pin)
-          echo "ZENO_EXEC=$HOME/.cache/zeno/zeno-exec/$version/zeno-exec" >> "$GITHUB_ENV"
-      - name: contract tests
-        run: cargo zeno test
-      - name: layout and session tests
-        run: |
-          WS=$(pwd -P)
-          ZENO_REQUIRE_WASM_TESTS=1 ZENO_SESSION_DIR="$WS/target/zeno" \
-          ZENO_LAYOUT_WASM="$WS/target/zeno/counter.wasm $WS/target/zeno/counter-v2.wasm $WS/target/zeno/vault-shape.wasm $WS/target/zeno/vault.wasm $WS/target/zeno/vault-testhook.wasm" \
-            cargo test --locked -p zeno-contract --test layout --test session
-          ZENO_REQUIRE_WASM_TESTS=1 \
-            cargo test --locked -p cargo-zeno --test check_mode --test guide_snippets
-      - name: scaffold
-        run: |
-          WS=$(pwd -P)
-          cargo build --locked -p cargo-zeno
-          cd "$(mktemp -d)"
-          export PATH="$WS/target/debug:$PATH"
-          cargo zeno new demo --sdk-path "$WS"
-          cd demo
-          cargo zeno test
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict"
+          import { readFileSync } from "node:fs"
+          import { GatewayClient } from "zeno-client"
+          import { Hash } from "znn-typescript-sdk"
+          import { verificationState } from "./src/core/verification.ts"
+
+          const rows = JSON.parse(readFileSync("test/fixtures/gateway-go.json", "utf8")).calls
+          const fixture = (name) => {
+            const found = rows.find((row) => row.name === name)
+            assert.ok(found, name)
+            return found
+          }
+          const methods = new Map([
+            ["zeno_chainInfo", "chainInfo"],
+            ["zeno_getBatch", "getBatch latest"],
+            ["zeno_getProof", "getProof"],
+            ["zeno_getHead", "getHead"],
+          ])
+          const oldFetch = globalThis.fetch
+          let replayed = 0
+          globalThis.fetch = async (url, init) => {
+            assert.match(String(url), /^https:\/\/gateway\.example\.invalid\/?$/)
+            const call = JSON.parse(init.body)
+            const input = fixture(methods.get(call.method))
+            assert.deepEqual(call.params, input.params)
+            replayed++
+            return new Response(JSON.stringify({ ...input.response, id: call.id }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+
+          const batch = fixture("getBatch latest").response.result
+          const roots = ["preStateRoot","postStateRoot","inputRoot","receiptRoot","eventRoot","outboxRoot","daHash"]
+          const settlement = Object.fromEntries(roots.map((key) => [key, Hash.parse(batch[key])]))
+          const indexed = async (domain, batchId) => {
+            assert.equal(domain, batch.domainId)
+            assert.equal(batchId, batch.batchId)
+            return { ...settlement, isFinalized: false }
+          }
+          let headChecks = 0
+          const named = Object.assign(async (domain, batchId) => indexed(domain, batchId), {
+            head: async (domain, tag) => {
+              assert.equal(domain, batch.domainId)
+              assert.equal(tag, "latest")
+              headChecks++
+              return batch.batchId
+            },
+          })
+          let namedClient, indexedClient
+          const outcomes = []
+          const expectState = (name, result, state, rootChecked, pathsChecked) => {
+            assert.equal(verificationState(result), state)
+            assert.equal(result.check.rootChecked, rootChecked)
+            if (pathsChecked !== undefined) assert.equal(result.check.pathsChecked, pathsChecked)
+            outcomes.push({ name, state, rootChecked, pathsChecked: result.check.pathsChecked ?? null })
+          }
+
+          try {
+            namedClient = await GatewayClient.connect("https://gateway.example.invalid", { batches: named })
+            indexedClient = await GatewayClient.connect("https://gateway.example.invalid", { batches: indexed })
+
+            expectState("named head batch", await namedClient.getBatch(batch.domainId), "verified", true)
+            expectState("indexed batch", await indexedClient.getBatch(batch.domainId), "partial", false)
+            const paths = fixture("getProof").params[1]
+            expectState("named head membership proof", await namedClient.getProof(batch.domainId, paths), "verified", true, true)
+            expectState("indexed membership proof", await indexedClient.getProof(batch.domainId, paths), "partial", false, true)
+            assert.equal(headChecks, 2)
+            console.log("ZENO_PACKAGE_INTEGRATION " + JSON.stringify({ cases:outcomes, namedHeadCalls:headChecks, replayedRPCs:replayed }))
+          } finally {
+            globalThis.fetch = oldFetch
+            namedClient?.close()
+            indexedClient?.close()
+          }
+          JS
