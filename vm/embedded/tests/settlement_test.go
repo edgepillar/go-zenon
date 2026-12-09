@@ -927,7 +927,7 @@ func TestSettlement_CollectReward_NothingToWithdraw(t *testing.T) {
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
 }
 
-func TestSettlement_CollectReward_RequiresGlobalRelayPause(t *testing.T) {
+func TestSettlement_CollectReward_BlockedByAnyRelayPause(t *testing.T) {
 	z := newSettlementZenon(t)
 	registerDomains(t, z, 1, 2)
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, true), nil)
@@ -939,7 +939,11 @@ func TestSettlement_CollectReward_RequiresGlobalRelayPause(t *testing.T) {
 			t.Fatalf("unexpected relay pause %v for domain %d", paused, domain)
 		}
 	}
+	// A relay pause on one domain halts collection network-wide (SPEC §22.4).
+	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrSettlementRelayPaused)
+	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, false), nil)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
+
 	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeRelay, true), nil)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrSettlementRelayPaused)
 

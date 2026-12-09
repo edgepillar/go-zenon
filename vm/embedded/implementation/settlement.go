@@ -818,13 +818,14 @@ func settleNextFeeEpoch(storage db.DB, height uint64, activePillars []*definitio
 	if height < (head.Epoch+1)*constants.FeeEpochMomentums || height < head.FinalityHeight {
 		return nil, nil
 	}
-	// Fee epochs pool rewards across domains. A domain pause applies to
-	// that domain's relay and release queue, not to the shared fee pool.
-	pause, err := definition.GetGlobalPauseState(storage)
+	// SPEC §22.4: while PAUSE_RELAY is in force globally or for any
+	// domain, Update must not settle. Pause only accepts registered
+	// domains, so a record for an unknown domain cannot halt it.
+	paused, err := definition.IsRelayPausedAnywhere(storage)
 	if err != nil {
 		return nil, err
 	}
-	if pause.RelayPaused {
+	if paused {
 		return nil, nil
 	}
 
@@ -958,11 +959,13 @@ func (p *SettlementCollectRewardMethod) ReceiveBlock(context vm_context.AccountV
 		return nil, err
 	}
 
-	pause, err := definition.GetGlobalPauseState(context.Storage())
+	// SPEC §22.4: CollectReward fails while PAUSE_RELAY is in force
+	// globally or for any domain.
+	paused, err := definition.IsRelayPausedAnywhere(context.Storage())
 	if err != nil {
 		return nil, err
 	}
-	if pause.RelayPaused {
+	if paused {
 		return nil, constants.ErrSettlementRelayPaused
 	}
 	return collectFeeReward(context.Storage(), sendBlock.Address)

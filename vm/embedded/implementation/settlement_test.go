@@ -340,8 +340,18 @@ func TestSettleNextFeeEpoch_RelayPauseBlocksThenReleases(t *testing.T) {
 	expectBig(t, "credited while paused", counters.TotalFeesCredited, 0)
 	expectBig(t, "deposit while paused", depositOf(t, storage, feeTestAddress(0xA1)), 0)
 
+	// A relay pause on one domain also halts settlement (SPEC §22.4).
 	common.FailIfErr(t, (&definition.PauseState{}).SaveGlobal(storage))
 	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveDomain(storage, 7))
+	burn, err = settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
+	common.FailIfErr(t, err)
+	if burn != nil {
+		t.Fatalf("expected nil while one domain is relay-paused, got %v", burn)
+	}
+	expectBig(t, "deposit while one domain is paused", depositOf(t, storage, feeTestAddress(0xA1)), 0)
+
+	// A submit-only pause does not halt settlement.
+	common.FailIfErr(t, (&definition.PauseState{SubmitPaused: true}).SaveDomain(storage, 7))
 	burn, err = settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
 	common.FailIfErr(t, err)
 	expectBig(t, "burn after unpause", burn, 30)
